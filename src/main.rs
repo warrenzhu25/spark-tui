@@ -39,6 +39,7 @@ fn main() -> Result<()> {
         println!("Tasks: {}", event_log.tasks.len());
         println!("Executors: {}", event_log.executors.len());
         println!("SQL Executions: {}", event_log.sql_executions.len());
+        println!("Streaming Queries: {}", event_log.streaming_queries.len());
         println!("Spark Properties: {}", event_log.environment.spark_properties.len());
         return Ok(());
     }

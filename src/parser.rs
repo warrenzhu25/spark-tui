@@ -26,6 +26,7 @@ pub fn parse_event_log(log_path: &Path) -> Result<SparkEventLog> {
         classpath_entries: HashMap::new(),
     };
     let mut sql_executions = HashMap::new();
+    let mut streaming_queries = HashMap::new();
     
     for line in reader.lines() {
         let line = line.context("Failed to read line from event log")?;
@@ -113,6 +114,21 @@ pub fn parse_event_log(log_path: &Path) -> Result<SparkEventLog> {
                         }
                     }
                 }
+                "org.apache.spark.sql.streaming.StreamingQueryListener$QueryProgressEvent" => {
+                    let streaming_query = parse_streaming_query_progress(&event)?;
+                    streaming_queries.insert(streaming_query.id.clone(), streaming_query);
+                }
+                "org.apache.spark.sql.streaming.StreamingQueryListener$QueryStartedEvent" => {
+                    let streaming_query = parse_streaming_query_started(&event)?;
+                    streaming_queries.insert(streaming_query.id.clone(), streaming_query);
+                }
+                "org.apache.spark.sql.streaming.StreamingQueryListener$QueryTerminatedEvent" => {
+                    if let Some(query_id) = event.get("id").and_then(|v| v.as_str()) {
+                        if let Some(query) = streaming_queries.get_mut(query_id) {
+                            query.status = crate::models::StreamingQueryStatus::Terminated;
+                        }
+                    }
+                }
                 _ => {
                     // Ignore other event types for now
                 }
@@ -131,6 +147,7 @@ pub fn parse_event_log(log_path: &Path) -> Result<SparkEventLog> {
         executors,
         environment,
         sql_executions,
+        streaming_queries,
     })
 }
 
@@ -504,4 +521,205 @@ fn parse_sql_execution_start(event: &Value) -> Result<crate::models::SqlExecutio
         stages: Vec::new(),
         metrics: Vec::new(),
     })
+}
+
+fn parse_streaming_query_progress(event: &Value) -> Result<crate::models::StreamingQuery> {
+    let progress = event.get("progress")
+        .context("Missing progress in streaming query event")?;
+    
+    let id = progress.get("id")
+        .and_then(|v| v.as_str())
+        .context("Missing query ID")?
+        .to_string();
+    
+    let run_id = progress.get("runId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    
+    let name = progress.get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Streaming Query")
+        .to_string();
+    
+    let timestamp = parse_timestamp(progress, "timestamp")
+        .unwrap_or_else(|| Utc::now());
+    
+    let batch_id = progress.get("batchId")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    
+    let batch_duration = progress.get("batchDuration")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    
+    let durations = parse_streaming_durations(progress.get("durationMs"));
+    let event_time = parse_streaming_event_time(progress.get("eventTime"));
+    let state_operators = parse_state_operators(progress.get("stateOperators"));
+    let sources = parse_sources(progress.get("sources"));
+    let sink = parse_sink(progress.get("sink"));
+    
+    Ok(crate::models::StreamingQuery {
+        id,
+        run_id,
+        name,
+        timestamp,
+        batch_id,
+        batch_duration,
+        durationMs: durations,
+        eventTime: event_time,
+        stateOperators: state_operators,
+        sources,
+        sink,
+        status: crate::models::StreamingQueryStatus::Active,
+    })
+}
+
+fn parse_streaming_query_started(event: &Value) -> Result<crate::models::StreamingQuery> {
+    let id = event.get("id")
+        .and_then(|v| v.as_str())
+        .context("Missing query ID")?
+        .to_string();
+    
+    let run_id = event.get("runId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    
+    let name = event.get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Streaming Query")
+        .to_string();
+    
+    let timestamp = parse_timestamp(event, "timestamp")
+        .unwrap_or_else(|| Utc::now());
+    
+    Ok(crate::models::StreamingQuery {
+        id,
+        run_id,
+        name,
+        timestamp,
+        batch_id: 0,
+        batch_duration: 0,
+        durationMs: crate::models::StreamingDurations {
+            addBatch: 0,
+            getBatch: 0,
+            latestOffset: 0,
+            queryPlanning: 0,
+            triggerExecution: 0,
+            walCommit: 0,
+        },
+        eventTime: crate::models::StreamingEventTime {
+            avg: None,
+            max: None,
+            min: None,
+            watermark: None,
+        },
+        stateOperators: Vec::new(),
+        sources: Vec::new(),
+        sink: crate::models::SinkProgress {
+            description: "".to_string(),
+            numOutputRows: 0,
+            metrics: HashMap::new(),
+        },
+        status: crate::models::StreamingQueryStatus::Active,
+    })
+}
+
+fn parse_streaming_durations(durations: Option<&Value>) -> crate::models::StreamingDurations {
+    let durations = match durations {
+        Some(d) => d,
+        None => return crate::models::StreamingDurations {
+            addBatch: 0,
+            getBatch: 0,
+            latestOffset: 0,
+            queryPlanning: 0,
+            triggerExecution: 0,
+            walCommit: 0,
+        },
+    };
+    
+    crate::models::StreamingDurations {
+        addBatch: durations.get("addBatch").and_then(|v| v.as_u64()).unwrap_or(0),
+        getBatch: durations.get("getBatch").and_then(|v| v.as_u64()).unwrap_or(0),
+        latestOffset: durations.get("latestOffset").and_then(|v| v.as_u64()).unwrap_or(0),
+        queryPlanning: durations.get("queryPlanning").and_then(|v| v.as_u64()).unwrap_or(0),
+        triggerExecution: durations.get("triggerExecution").and_then(|v| v.as_u64()).unwrap_or(0),
+        walCommit: durations.get("walCommit").and_then(|v| v.as_u64()).unwrap_or(0),
+    }
+}
+
+fn parse_streaming_event_time(event_time: Option<&Value>) -> crate::models::StreamingEventTime {
+    let event_time = match event_time {
+        Some(et) => et,
+        None => return crate::models::StreamingEventTime {
+            avg: None,
+            max: None,
+            min: None,
+            watermark: None,
+        },
+    };
+    
+    crate::models::StreamingEventTime {
+        avg: event_time.get("avg").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        max: event_time.get("max").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        min: event_time.get("min").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        watermark: event_time.get("watermark").and_then(|v| v.as_str()).map(|s| s.to_string()),
+    }
+}
+
+fn parse_state_operators(operators: Option<&Value>) -> Vec<crate::models::StateOperatorProgress> {
+    let empty_vec = vec![];
+    let operators = match operators {
+        Some(ops) => ops.as_array().unwrap_or(&empty_vec),
+        None => return Vec::new(),
+    };
+    
+    operators.iter().filter_map(|op| {
+        Some(crate::models::StateOperatorProgress {
+            operatorName: op.get("operatorName")?.as_str()?.to_string(),
+            numRowsTotal: op.get("numRowsTotal").and_then(|v| v.as_u64()).unwrap_or(0),
+            numRowsUpdated: op.get("numRowsUpdated").and_then(|v| v.as_u64()).unwrap_or(0),
+            memoryUsedBytes: op.get("memoryUsedBytes").and_then(|v| v.as_u64()).unwrap_or(0),
+            customMetrics: HashMap::new(),
+        })
+    }).collect()
+}
+
+fn parse_sources(sources: Option<&Value>) -> Vec<crate::models::SourceProgress> {
+    let empty_vec = vec![];
+    let sources = match sources {
+        Some(srcs) => srcs.as_array().unwrap_or(&empty_vec),
+        None => return Vec::new(),
+    };
+    
+    sources.iter().filter_map(|src| {
+        Some(crate::models::SourceProgress {
+            description: src.get("description")?.as_str()?.to_string(),
+            startOffset: src.get("startOffset").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            endOffset: src.get("endOffset").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            latestOffset: src.get("latestOffset").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            numInputRows: src.get("numInputRows").and_then(|v| v.as_u64()).unwrap_or(0),
+            inputRowsPerSecond: src.get("inputRowsPerSecond").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            processedRowsPerSecond: src.get("processedRowsPerSecond").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            metrics: HashMap::new(),
+        })
+    }).collect()
+}
+
+fn parse_sink(sink: Option<&Value>) -> crate::models::SinkProgress {
+    let sink = match sink {
+        Some(s) => s,
+        None => return crate::models::SinkProgress {
+            description: "".to_string(),
+            numOutputRows: 0,
+            metrics: HashMap::new(),
+        },
+    };
+    
+    crate::models::SinkProgress {
+        description: sink.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        numOutputRows: sink.get("numOutputRows").and_then(|v| v.as_u64()).unwrap_or(0),
+        metrics: HashMap::new(),
+    }
 }

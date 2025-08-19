@@ -7,7 +7,8 @@ pub enum TabIndex {
     Tasks = 2,
     Executors = 3,
     Sql = 4,
-    Environment = 5,
+    Streaming = 5,
+    Environment = 6,
 }
 
 impl TabIndex {
@@ -17,7 +18,8 @@ impl TabIndex {
             TabIndex::Stages => TabIndex::Tasks,
             TabIndex::Tasks => TabIndex::Executors,
             TabIndex::Executors => TabIndex::Sql,
-            TabIndex::Sql => TabIndex::Environment,
+            TabIndex::Sql => TabIndex::Streaming,
+            TabIndex::Streaming => TabIndex::Environment,
             TabIndex::Environment => TabIndex::Jobs,
         }
     }
@@ -29,7 +31,8 @@ impl TabIndex {
             TabIndex::Tasks => TabIndex::Stages,
             TabIndex::Executors => TabIndex::Tasks,
             TabIndex::Sql => TabIndex::Executors,
-            TabIndex::Environment => TabIndex::Sql,
+            TabIndex::Streaming => TabIndex::Sql,
+            TabIndex::Environment => TabIndex::Streaming,
         }
     }
 }
@@ -41,6 +44,7 @@ pub struct AppState {
     pub tasks_table_state: TableState,
     pub executors_table_state: TableState,
     pub sql_table_state: TableState,
+    pub streaming_table_state: TableState,
 }
 
 impl AppState {
@@ -60,6 +64,9 @@ impl AppState {
         let mut sql_table_state = TableState::default();
         sql_table_state.select(Some(0));
 
+        let mut streaming_table_state = TableState::default();
+        streaming_table_state.select(Some(0));
+
         Self {
             selected_tab: TabIndex::Jobs,
             jobs_table_state,
@@ -67,6 +74,7 @@ impl AppState {
             tasks_table_state,
             executors_table_state,
             sql_table_state,
+            streaming_table_state,
         }
     }
 

@@ -93,6 +93,9 @@ impl App {
                 self.state.selected_tab = TabIndex::Sql;
             }
             KeyCode::Char('6') => {
+                self.state.selected_tab = TabIndex::Streaming;
+            }
+            KeyCode::Char('7') => {
                 self.state.selected_tab = TabIndex::Environment;
             }
             KeyCode::Tab => {
@@ -131,6 +134,12 @@ impl App {
                         if self.state.sql_table_state.selected().unwrap_or(0) > 0 {
                             let selected = self.state.sql_table_state.selected().unwrap_or(0);
                             self.state.sql_table_state.select(Some(selected - 1));
+                        }
+                    }
+                    TabIndex::Streaming => {
+                        if self.state.streaming_table_state.selected().unwrap_or(0) > 0 {
+                            let selected = self.state.streaming_table_state.selected().unwrap_or(0);
+                            self.state.streaming_table_state.select(Some(selected - 1));
                         }
                     }
                     _ => {}
@@ -180,6 +189,15 @@ impl App {
                             let selected = self.state.sql_table_state.selected().unwrap_or(0);
                             if selected < sql_count - 1 {
                                 self.state.sql_table_state.select(Some(selected + 1));
+                            }
+                        }
+                    }
+                    TabIndex::Streaming => {
+                        let streaming_count = self.event_log.streaming_queries.len();
+                        if streaming_count > 0 {
+                            let selected = self.state.streaming_table_state.selected().unwrap_or(0);
+                            if selected < streaming_count - 1 {
+                                self.state.streaming_table_state.select(Some(selected + 1));
                             }
                         }
                     }

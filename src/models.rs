@@ -11,6 +11,7 @@ pub struct SparkEventLog {
     pub executors: HashMap<String, Executor>,
     pub environment: Environment,
     pub sql_executions: HashMap<u64, SqlExecution>,
+    pub streaming_queries: HashMap<String, StreamingQuery>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -207,4 +208,72 @@ pub struct SqlMetric {
     pub name: String,
     pub value: u64,
     pub metric_type: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct StreamingQuery {
+    pub id: String,
+    pub run_id: String,
+    pub name: String,
+    pub timestamp: DateTime<Utc>,
+    pub batch_id: u64,
+    pub batch_duration: u64,
+    pub durationMs: StreamingDurations,
+    pub eventTime: StreamingEventTime,
+    pub stateOperators: Vec<StateOperatorProgress>,
+    pub sources: Vec<SourceProgress>,
+    pub sink: SinkProgress,
+    pub status: StreamingQueryStatus,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub enum StreamingQueryStatus {
+    Active,
+    Terminated,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct StreamingDurations {
+    pub addBatch: u64,
+    pub getBatch: u64,
+    pub latestOffset: u64,
+    pub queryPlanning: u64,
+    pub triggerExecution: u64,
+    pub walCommit: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct StreamingEventTime {
+    pub avg: Option<String>,
+    pub max: Option<String>,
+    pub min: Option<String>,
+    pub watermark: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct StateOperatorProgress {
+    pub operatorName: String,
+    pub numRowsTotal: u64,
+    pub numRowsUpdated: u64,
+    pub memoryUsedBytes: u64,
+    pub customMetrics: HashMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SourceProgress {
+    pub description: String,
+    pub startOffset: Option<String>,
+    pub endOffset: Option<String>,
+    pub latestOffset: Option<String>,
+    pub numInputRows: u64,
+    pub inputRowsPerSecond: f64,
+    pub processedRowsPerSecond: f64,
+    pub metrics: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SinkProgress {
+    pub description: String,
+    pub numOutputRows: u64,
+    pub metrics: HashMap<String, String>,
 }
