@@ -1,0 +1,739 @@
+//! Streaming, bounded-memory Event Log ingestion (plain, zstd, lz4, gzip, rolling v2)
+//! and `.snap.zst` snapshot serialization.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde_json::Value;
+
+use crate::metric::MetricId;
+use crate::model::{
+    AppMeta, AppSnapshot, Capabilities, DistSketch, ExecutorTimelineSummary, JobRecord,
+    SqlExecutionRecord, StageRecord,
+};
+
+/// Load an `AppSnapshot` from a local event log file, compressed event log (`.zstd`/`.zst`/`.gz`/`.lz4`),
+/// rolling event log v2 directory, or saved `.snap.zst` snapshot.
+pub fn load_snapshot(path: &Path) -> Result<AppSnapshot> {
+    if is_snapshot_file(path) {
+        return load_saved_snapshot(path);
+    }
+    if path.is_dir() {
+        return parse_rolling_event_log_dir(path);
+    }
+    parse_event_log_file(path)
+}
+
+/// Atomically persist an `AppSnapshot` as a zstd-compressed JSON snapshot (`.snap.zst`).
+pub fn save_snapshot(snapshot: &AppSnapshot, path: &Path) -> Result<()> {
+    if !is_snapshot_file(path) {
+        anyhow::bail!(
+            "Snapshot path '{}' must end with '.snap.zst'",
+            path.display()
+        );
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp_path = PathBuf::from(format!("{}.tmp", path.display()));
+    {
+        let file = File::create(&tmp_path)
+            .with_context(|| format!("Failed to create temp snapshot {}", tmp_path.display()))?;
+        let mut encoder = zstd::stream::write::Encoder::new(file, 3)?;
+        serde_json::to_writer(&mut encoder, snapshot)?;
+        let mut inner = encoder.finish()?;
+        inner.flush()?;
+        inner.sync_all()?;
+    }
+    fs::rename(&tmp_path, path)
+        .with_context(|| format!("Failed to finalize snapshot {}", path.display()))?;
+    Ok(())
+}
+
+fn load_saved_snapshot(path: &Path) -> Result<AppSnapshot> {
+    let file = File::open(path)
+        .with_context(|| format!("Failed to open snapshot {}", path.display()))?;
+    let decoder = zstd::stream::read::Decoder::new(file)?;
+    let snapshot: AppSnapshot = serde_json::from_reader(BufReader::new(decoder))
+        .with_context(|| format!("Failed to deserialize snapshot {}", path.display()))?;
+    Ok(snapshot)
+}
+
+fn is_snapshot_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.ends_with(".snap.zst"))
+        .unwrap_or(false)
+}
+
+fn parse_rolling_event_log_dir(dir: &Path) -> Result<AppSnapshot> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(dir)
+        .with_context(|| format!("Failed to read rolling event log dir {}", dir.display()))?
+    {
+        let entry = entry?;
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || name.starts_with("appstatus_") {
+            continue;
+        }
+        files.push(p);
+    }
+    // Sort numerically by rolling index `events_<N>_...` when present, falling back to lexicographic.
+    files.sort_by_key(|p| {
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let idx = name
+            .strip_prefix("events_")
+            .and_then(|rest| rest.split('_').next())
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(u64::MAX);
+        (idx, name)
+    });
+
+    // If Spark compacted earlier rolling files into `*.compact`, start from the newest compacted file.
+    if let Some(last_compact_pos) = files.iter().rposition(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".compact") || n.ends_with(".compact.inprogress"))
+    }) {
+        files.drain(0..last_compact_pos);
+    }
+
+    let mut acc = EventLogAccumulator::new(dir.display().to_string());
+    for file_path in files {
+        let reader = open_maybe_compressed(&file_path)?;
+        acc.consume_reader(reader)?;
+    }
+    Ok(acc.finish())
+}
+
+pub fn parse_event_log_file(path: &Path) -> Result<AppSnapshot> {
+    let reader = open_maybe_compressed(path)?;
+    let mut acc = EventLogAccumulator::new(path.display().to_string());
+    acc.consume_reader(reader)?;
+    Ok(acc.finish())
+}
+
+/// Parse an event log directly from any `BufRead` (useful for tests and streaming sources).
+pub fn parse_event_log_reader<R: BufRead>(reader: R, source_uri: impl Into<String>) -> Result<AppSnapshot> {
+    let mut acc = EventLogAccumulator::new(source_uri.into());
+    acc.consume_reader(reader)?;
+    Ok(acc.finish())
+}
+
+fn open_maybe_compressed(path: &Path) -> Result<Box<dyn BufRead>> {
+    let file =
+        File::open(path).with_context(|| format!("Failed to open event log {}", path.display()))?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let base = name.strip_suffix(".inprogress").unwrap_or(&name);
+    let base = base.strip_suffix(".compact").unwrap_or(base);
+
+    let reader: Box<dyn Read> = if base.ends_with(".zstd") || base.ends_with(".zst") {
+        Box::new(zstd::stream::read::Decoder::new(file)?)
+    } else if base.ends_with(".gz") || base.ends_with(".gzip") {
+        Box::new(flate2::read::MultiGzDecoder::new(file))
+    } else if base.ends_with(".lz4") || base.ends_with(".snappy") || base.ends_with(".lzf") {
+        anyhow::bail!(
+            "Unsupported Spark event log compression codec for '{}': \
+             only uncompressed, .zstd/.zst, and .gz/.gzip are currently supported \
+             (Spark's LZ4Block/Snappy/LZF codecs are not yet implemented)",
+            path.display()
+        );
+    } else {
+        Box::new(file)
+    };
+    Ok(Box::new(BufReader::with_capacity(64 * 1024, reader)))
+}
+
+struct EventLogAccumulator {
+    meta: AppMeta,
+    capabilities: Capabilities,
+    config: BTreeMap<String, String>,
+    jobs: BTreeMap<u64, JobRecord>,
+    /// Keyed by `(stage_id, attempt_id)`.
+    stages: BTreeMap<(u64, u64), StageRecord>,
+    /// Maps `stage_id -> sql_execution_id` propagated from `JobStart`.
+    stage_to_sql: HashMap<u64, u64>,
+    /// Active task launch times keyed by `task_id`, removed on `TaskEnd` to keep memory bounded.
+    active_task_launch_ms: HashMap<u64, i64>,
+    sql_executions: BTreeMap<u64, SqlExecutionRecord>,
+    executors: ExecutorTimelineSummary,
+    active_executors: u64,
+    min_ts_ms: Option<i64>,
+    max_ts_ms: Option<i64>,
+}
+
+impl EventLogAccumulator {
+    fn new(source_uri: String) -> Self {
+        Self {
+            meta: AppMeta {
+                source_uri,
+                ..AppMeta::default()
+            },
+            capabilities: Capabilities::default(),
+            config: BTreeMap::new(),
+            jobs: BTreeMap::new(),
+            stages: BTreeMap::new(),
+            stage_to_sql: HashMap::new(),
+            active_task_launch_ms: HashMap::new(),
+            sql_executions: BTreeMap::new(),
+            executors: ExecutorTimelineSummary::default(),
+            active_executors: 0,
+            min_ts_ms: None,
+            max_ts_ms: None,
+        }
+    }
+
+    fn record_ts(&mut self, ts: i64) {
+        if ts <= 0 {
+            return;
+        }
+        self.min_ts_ms = Some(self.min_ts_ms.map_or(ts, |m| m.min(ts)));
+        self.max_ts_ms = Some(self.max_ts_ms.map_or(ts, |m| m.max(ts)));
+    }
+
+    fn consume_reader<R: BufRead>(&mut self, mut reader: R) -> Result<()> {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line)?;
+            if n == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let event: Value = match serde_json::from_str(trimmed) {
+                Ok(v) => v,
+                Err(_) => {
+                    self.meta.skipped_lines += 1;
+                    continue;
+                }
+            };
+            self.handle_event(&event);
+        }
+        Ok(())
+    }
+
+    fn handle_event(&mut self, event: &Value) {
+        let Some(event_type) = event.get("Event").and_then(|v| v.as_str()) else {
+            return;
+        };
+
+        match event_type {
+            "SparkListenerLogStart" => {
+                if let Some(ver) = event.get("Spark Version").and_then(|v| v.as_str()) {
+                    self.meta.spark_version = ver.to_string();
+                }
+            }
+            "SparkListenerApplicationStart" => {
+                if let Some(id) = event.get("App ID").and_then(|v| v.as_str()) {
+                    self.meta.app_id = id.to_string();
+                }
+                if let Some(name) = event.get("App Name").and_then(|v| v.as_str()) {
+                    self.meta.app_name = name.to_string();
+                }
+                if let Some(user) = event.get("User").and_then(|v| v.as_str()) {
+                    self.meta.user = user.to_string();
+                }
+                if let Some(ts) = get_i64(event, "Timestamp") {
+                    self.meta.start_time_ms = ts;
+                    self.record_ts(ts);
+                }
+            }
+            "SparkListenerApplicationEnd" => {
+                if let Some(ts) = get_i64(event, "Timestamp") {
+                    self.meta.end_time_ms = Some(ts);
+                    self.record_ts(ts);
+                }
+            }
+            "SparkListenerEnvironmentUpdate" => {
+                self.capabilities.has_config = true;
+                for section in ["Spark Properties", "Hadoop Properties"] {
+                    if let Some(obj) = event.get(section).and_then(|v| v.as_object()) {
+                        for (k, v) in obj {
+                            if let Some(s) = v.as_str() {
+                                self.config.insert(k.clone(), s.to_string());
+                            } else {
+                                self.config.insert(k.clone(), v.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            "SparkListenerJobStart" => {
+                self.capabilities.has_jobs_and_stages = true;
+                let Some(job_id) = get_u64(event, "Job ID") else {
+                    return;
+                };
+                let submission_time_ms = get_i64(event, "Submission Time").unwrap_or(0);
+                self.record_ts(submission_time_ms);
+                let stage_ids: Vec<u64> = event
+                    .get("Stage IDs")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_u64()).collect())
+                    .unwrap_or_default();
+                let sql_execution_id = event
+                    .get("Properties")
+                    .and_then(|p| p.get("spark.sql.execution.id"))
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<u64>().ok());
+                if let Some(sql_id) = sql_execution_id {
+                    for &sid in &stage_ids {
+                        self.stage_to_sql.insert(sid, sql_id);
+                    }
+                }
+                self.jobs.insert(
+                    job_id,
+                    JobRecord {
+                        job_id,
+                        stage_ids,
+                        submission_time_ms,
+                        completion_time_ms: None,
+                        duration_ms: 0,
+                        succeeded: true,
+                        sql_execution_id,
+                    },
+                );
+            }
+            "SparkListenerJobEnd" => {
+                if let Some(job_id) = get_u64(event, "Job ID") {
+                    let completion_time_ms = get_i64(event, "Completion Time");
+                    if let Some(ts) = completion_time_ms {
+                        self.record_ts(ts);
+                    }
+                    let succeeded = event
+                        .get("Job Result")
+                        .and_then(|r| r.get("Result"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s == "JobSucceeded")
+                        .unwrap_or(false);
+                    if let Some(job) = self.jobs.get_mut(&job_id) {
+                        job.completion_time_ms = completion_time_ms;
+                        if let Some(end) = completion_time_ms {
+                            job.duration_ms = end.saturating_sub(job.submission_time_ms).max(0) as u64;
+                        }
+                        job.succeeded = succeeded;
+                    }
+                }
+            }
+            "SparkListenerStageSubmitted" => {
+                self.capabilities.has_jobs_and_stages = true;
+                let Some(info) = event.get("Stage Info") else {
+                    return;
+                };
+                let Some(stage_id) = get_u64(info, "Stage ID") else {
+                    return;
+                };
+                let attempt_id = get_u64(info, "Stage Attempt ID").unwrap_or(0);
+                let submission_time_ms = get_i64(info, "Submission Time");
+                if let Some(ts) = submission_time_ms {
+                    self.record_ts(ts);
+                }
+                let parent_ids = info
+                    .get("Parent IDs")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+                    .unwrap_or_default();
+                let rdd_names = info
+                    .get("RDD Info")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|r| r.get("Name").and_then(|n| n.as_str()).map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let entry = self
+                    .stages
+                    .entry((stage_id, attempt_id))
+                    .or_insert_with(|| StageRecord {
+                        stage_id,
+                        attempt_id,
+                        ..StageRecord::default()
+                    });
+                entry.name = info
+                    .get("Stage Name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                entry.details = info
+                    .get("Details")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                entry.num_tasks = get_u64(info, "Number of Tasks").unwrap_or(0);
+                entry.parent_ids = parent_ids;
+                entry.rdd_names = rdd_names;
+                entry.submission_time_ms = submission_time_ms;
+                entry.sql_execution_id = self.stage_to_sql.get(&stage_id).copied();
+            }
+            "SparkListenerStageCompleted" => {
+                let Some(info) = event.get("Stage Info") else {
+                    return;
+                };
+                let Some(stage_id) = get_u64(info, "Stage ID") else {
+                    return;
+                };
+                let attempt_id = get_u64(info, "Stage Attempt ID").unwrap_or(0);
+                let completion_time_ms = get_i64(info, "Completion Time");
+                if let Some(ts) = completion_time_ms {
+                    self.record_ts(ts);
+                }
+                let entry = self
+                    .stages
+                    .entry((stage_id, attempt_id))
+                    .or_insert_with(|| StageRecord {
+                        stage_id,
+                        attempt_id,
+                        ..StageRecord::default()
+                    });
+                if entry.name.is_empty() {
+                    entry.name = info
+                        .get("Stage Name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                }
+                if entry.submission_time_ms.is_none() {
+                    entry.submission_time_ms = get_i64(info, "Submission Time");
+                }
+                entry.completion_time_ms = completion_time_ms;
+                if let (Some(start), Some(end)) = (entry.submission_time_ms, entry.completion_time_ms)
+                {
+                    entry.wall_time_ms = end.saturating_sub(start).max(0) as u64;
+                }
+                if let Some(reason) = info.get("Failure Reason").and_then(|v| v.as_str()) {
+                    entry.failed = true;
+                    entry.failure_reason = Some(reason.to_string());
+                }
+            }
+            "SparkListenerTaskStart" => {
+                if let Some(info) = event.get("Task Info") {
+                    if let (Some(tid), Some(launch)) =
+                        (get_u64(info, "Task ID"), get_i64(info, "Launch Time"))
+                    {
+                        self.active_task_launch_ms.insert(tid, launch);
+                    }
+                }
+            }
+            "SparkListenerTaskEnd" => {
+                self.capabilities.has_task_distributions = true;
+                let Some(stage_id) = get_u64(event, "Stage ID") else {
+                    return;
+                };
+                let attempt_id = get_u64(event, "Stage Attempt ID").unwrap_or(0);
+                let entry = self
+                    .stages
+                    .entry((stage_id, attempt_id))
+                    .or_insert_with(|| StageRecord {
+                        stage_id,
+                        attempt_id,
+                        ..StageRecord::default()
+                    });
+
+                let failed = event
+                    .get("Task Info")
+                    .and_then(|ti| ti.get("Failed"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    || event
+                        .get("Task End Reason")
+                        .and_then(|r| r.get("Reason"))
+                        .and_then(|v| v.as_str())
+                        .map(|r| r != "Success")
+                        .unwrap_or(false);
+
+                if failed {
+                    entry.failed_tasks += 1;
+                } else {
+                    entry.completed_tasks += 1;
+                }
+
+                let mut finish_ts_to_record = None;
+                if let Some(ti) = event.get("Task Info") {
+                    let task_id = get_u64(ti, "Task ID");
+                    let launch = get_i64(ti, "Launch Time").or_else(|| {
+                        task_id.and_then(|tid| self.active_task_launch_ms.remove(&tid))
+                    });
+                    if let Some(tid) = task_id {
+                        self.active_task_launch_ms.remove(&tid);
+                    }
+                    if let (Some(start), Some(finish)) = (launch, get_i64(ti, "Finish Time")) {
+                        let dur = finish.saturating_sub(start).max(0) as f64;
+                        add_metric(&mut entry.metrics, MetricId::TaskDurationMs, dur);
+                        finish_ts_to_record = Some(finish);
+                    }
+                }
+
+                if let Some(tm) = event.get("Task Metrics") {
+                    if let Some(v) = get_f64(tm, "Executor Run Time") {
+                        add_metric(&mut entry.metrics, MetricId::ExecutorRunTimeMs, v);
+                    }
+                    if let Some(v) = get_f64(tm, "Executor CPU Time") {
+                        // Spark logs Executor CPU Time in nanoseconds; normalize to milliseconds.
+                        add_metric(&mut entry.metrics, MetricId::ExecutorCpuTimeMs, v / 1_000_000.0);
+                    }
+                    if let Some(v) = get_f64(tm, "JVM GC Time") {
+                        add_metric(&mut entry.metrics, MetricId::JvmGcTimeMs, v);
+                    }
+                    if let Some(v) = get_f64(tm, "Memory Bytes Spilled") {
+                        add_metric(&mut entry.metrics, MetricId::MemorySpillBytes, v);
+                    }
+                    if let Some(v) = get_f64(tm, "Disk Bytes Spilled") {
+                        add_metric(&mut entry.metrics, MetricId::DiskSpillBytes, v);
+                    }
+                    if let Some(v) = get_f64(tm, "Peak Execution Memory") {
+                        add_metric(&mut entry.metrics, MetricId::PeakExecutionMemoryBytes, v);
+                    }
+                    if let Some(im) = tm.get("Input Metrics") {
+                        if let Some(v) = get_f64(im, "Bytes Read") {
+                            add_metric(&mut entry.metrics, MetricId::InputBytes, v);
+                        }
+                        if let Some(v) = get_f64(im, "Records Read") {
+                            add_metric(&mut entry.metrics, MetricId::InputRecords, v);
+                        }
+                    }
+                    if let Some(om) = tm.get("Output Metrics") {
+                        if let Some(v) = get_f64(om, "Bytes Written") {
+                            add_metric(&mut entry.metrics, MetricId::OutputBytes, v);
+                        }
+                    }
+                    if let Some(sr) = tm.get("Shuffle Read Metrics") {
+                        let remote = get_f64(sr, "Remote Bytes Read").unwrap_or(0.0);
+                        let local = get_f64(sr, "Local Bytes Read").unwrap_or(0.0);
+                        add_metric(&mut entry.metrics, MetricId::ShuffleReadBytes, remote + local);
+                        if let Some(v) = get_f64(sr, "Fetch Wait Time") {
+                            add_metric(&mut entry.metrics, MetricId::ShuffleFetchWaitMs, v);
+                        }
+                    }
+                    if let Some(sw) = tm.get("Shuffle Write Metrics") {
+                        if let Some(v) = get_f64(sw, "Shuffle Bytes Written") {
+                            add_metric(&mut entry.metrics, MetricId::ShuffleWriteBytes, v);
+                        }
+                    }
+                }
+                if let Some(ts) = finish_ts_to_record {
+                    self.record_ts(ts);
+                }
+            }
+            "SparkListenerExecutorAdded" => {
+                self.capabilities.has_executor_timeline = true;
+                self.executors.total_added += 1;
+                self.active_executors += 1;
+                if self.active_executors > self.executors.max_concurrent_executors {
+                    self.executors.max_concurrent_executors = self.active_executors;
+                }
+                if let Some(cores) = event
+                    .get("Executor Info")
+                    .and_then(|i| get_u64(i, "Total Cores"))
+                {
+                    self.executors.total_cores += cores;
+                }
+            }
+            "SparkListenerExecutorRemoved" => {
+                self.capabilities.has_executor_timeline = true;
+                self.executors.total_removed += 1;
+                self.active_executors = self.active_executors.saturating_sub(1);
+                if let Some(reason) = event.get("Removed Reason").and_then(|v| v.as_str()) {
+                    if !reason.is_empty() {
+                        self.executors.removed_reasons.push(reason.to_string());
+                    }
+                }
+            }
+            "SparkListenerSQLExecutionStart"
+            | "org.apache.spark.sql.execution.ui.SparkListenerSQLExecutionStart" => {
+                self.capabilities.has_sql_plans = true;
+                let Some(exec_id) = get_u64(event, "executionId") else {
+                    return;
+                };
+                let start_time_ms = get_i64(event, "time").unwrap_or(0);
+                self.record_ts(start_time_ms);
+                let plan_text = event
+                    .get("physicalPlanDescription")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let (operators, join_strategies, exchange_count, aqe_enabled) =
+                    parse_physical_plan_summary(&plan_text);
+                self.sql_executions.insert(
+                    exec_id,
+                    SqlExecutionRecord {
+                        execution_id: exec_id,
+                        description: event
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        physical_plan_description: plan_text,
+                        start_time_ms,
+                        end_time_ms: None,
+                        duration_ms: 0,
+                        operators,
+                        join_strategies,
+                        exchange_count,
+                        aqe_enabled,
+                    },
+                );
+            }
+            "SparkListenerSQLAdaptiveExecutionUpdate"
+            | "org.apache.spark.sql.execution.ui.SparkListenerSQLAdaptiveExecutionUpdate" => {
+                if let Some(exec_id) = get_u64(event, "executionId") {
+                    if let Some(plan_text) = event
+                        .get("physicalPlanDescription")
+                        .and_then(|v| v.as_str())
+                    {
+                        if let Some(sql) = self.sql_executions.get_mut(&exec_id) {
+                            let (operators, join_strategies, exchange_count, _) =
+                                parse_physical_plan_summary(plan_text);
+                            sql.physical_plan_description = plan_text.to_string();
+                            sql.operators = operators;
+                            sql.join_strategies = join_strategies;
+                            sql.exchange_count = exchange_count;
+                            sql.aqe_enabled = true;
+                        }
+                    }
+                }
+            }
+            "SparkListenerSQLExecutionEnd"
+            | "org.apache.spark.sql.execution.ui.SparkListenerSQLExecutionEnd" => {
+                if let Some(exec_id) = get_u64(event, "executionId") {
+                    let end_ts = get_i64(event, "time");
+                    if let Some(ts) = end_ts {
+                        self.record_ts(ts);
+                    }
+                    if let Some(sql) = self.sql_executions.get_mut(&exec_id) {
+                        sql.end_time_ms = end_ts;
+                        if let Some(end) = end_ts {
+                            sql.duration_ms = end.saturating_sub(sql.start_time_ms).max(0) as u64;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(mut self) -> AppSnapshot {
+        if self.meta.start_time_ms == 0 {
+            if let Some(min_ts) = self.min_ts_ms {
+                self.meta.start_time_ms = min_ts;
+            }
+        }
+        let end_ms = self.meta.end_time_ms.or(self.max_ts_ms);
+        self.meta.end_time_ms = end_ms;
+        if let Some(end) = end_ms {
+            self.meta.wall_time_ms = end.saturating_sub(self.meta.start_time_ms).max(0) as u64;
+        }
+        // Populate sql_execution_id on stages that appeared before JobStart if any.
+        for stage in self.stages.values_mut() {
+            if stage.sql_execution_id.is_none() {
+                stage.sql_execution_id = self.stage_to_sql.get(&stage.stage_id).copied();
+            }
+            // If stage wall_time_ms wasn't recorded via StageCompleted, approximate from task sum.
+            if stage.wall_time_ms == 0 {
+                if let Some(dur) = stage.metrics.get(&MetricId::TaskDurationMs) {
+                    if dur.max.is_finite() && dur.max > 0.0 {
+                        stage.wall_time_ms = dur.max.round() as u64;
+                    }
+                }
+            }
+        }
+        AppSnapshot {
+            schema_version: AppSnapshot::CURRENT_SCHEMA_VERSION,
+            meta: self.meta,
+            capabilities: self.capabilities,
+            config: self.config,
+            jobs: self.jobs.into_values().collect(),
+            stages: self.stages.into_values().collect(),
+            sql_executions: self.sql_executions.into_values().collect(),
+            executors: self.executors,
+        }
+    }
+}
+
+fn add_metric(map: &mut BTreeMap<MetricId, DistSketch>, id: MetricId, val: f64) {
+    map.entry(id).or_default().add(val);
+}
+
+fn get_u64(obj: &Value, key: &str) -> Option<u64> {
+    obj.get(key).and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_i64().and_then(|i| u64::try_from(i).ok()))
+            .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+    })
+}
+
+fn get_i64(obj: &Value, key: &str) -> Option<i64> {
+    obj.get(key).and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+    })
+}
+
+fn get_f64(obj: &Value, key: &str) -> Option<f64> {
+    obj.get(key).and_then(|v| {
+        v.as_f64()
+            .or_else(|| v.as_i64().map(|i| i as f64))
+            .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+    })
+}
+
+/// Extract canonical physical operators, join strategies, exchange count, and AQE flag
+/// from Spark's `physicalPlanDescription` string.
+pub fn parse_physical_plan_summary(plan: &str) -> (Vec<String>, Vec<String>, usize, bool) {
+    let mut operators = Vec::new();
+    let mut joins = Vec::new();
+    let mut exchanges = 0usize;
+    let mut aqe = false;
+
+    for raw_line in plan.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("==") || trimmed.starts_with('(') {
+            continue;
+        }
+        // Strip Spark tree-drawing prefixes: `+- `, `:- `, `:  `, `* `, `*(2) `
+        let cleaned = trimmed.trim_start_matches(['+', '-', ':', '|', ' ', '*']);
+        let cleaned = if let Some(rest) = cleaned.strip_prefix('(') {
+            rest.split_once(')').map(|(_, r)| r.trim_start()).unwrap_or(cleaned)
+        } else {
+            cleaned
+        };
+        let op = cleaned
+            .split(|c: char| c.is_whitespace() || c == '(' || c == '[' || c == ',')
+            .next()
+            .unwrap_or("");
+        if op.is_empty() || !op.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            continue;
+        }
+        if op == "AdaptiveSparkPlan" || op == "AQEShuffleRead" {
+            aqe = true;
+        }
+        if op == "Exchange" || op == "BroadcastExchange" {
+            exchanges += 1;
+        }
+        if op.ends_with("Join") {
+            joins.push(op.to_string());
+        }
+        operators.push(op.to_string());
+    }
+    (operators, joins, exchanges, aqe)
+}

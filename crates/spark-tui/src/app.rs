@@ -11,7 +11,7 @@ use std::io;
 use std::time::Duration;
 
 use crate::events::{AppEvent, EventHandler};
-use crate::models::SparkEventLog;
+use spark_core::models::SparkEventLog;
 use crate::ui::{AppState, TabIndex, UI};
 
 pub struct App {

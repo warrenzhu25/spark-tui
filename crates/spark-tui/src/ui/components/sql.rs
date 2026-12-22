@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::models::{SqlExecutionStatus, SparkEventLog};
+use spark_core::models::{SqlExecutionStatus, SparkEventLog};
 
 pub struct SqlTab;
 

@@ -1,0 +1,19 @@
+[package]
+name = "spark-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Agent-native CLI and CI regression gate for Apache Spark multi-dimensional diffs"
+
+[[bin]]
+name = "spark-diff"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+spark-core = { path = "../spark-core" }
+toml.workspace = true

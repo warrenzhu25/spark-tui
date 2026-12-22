@@ -1,0 +1,21 @@
+[package]
+name = "spark-tui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Terminal UI for Apache Spark event log analysis"
+
+[[bin]]
+name = "spark-tui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+crossterm = "0.28"
+ratatui = "0.28"
+serde.workspace = true
+serde_json.workspace = true
+spark-core = { path = "../spark-core" }

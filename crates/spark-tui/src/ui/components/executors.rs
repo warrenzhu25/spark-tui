@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::models::SparkEventLog;
+use spark_core::models::SparkEventLog;
 
 pub struct ExecutorsTab;
 

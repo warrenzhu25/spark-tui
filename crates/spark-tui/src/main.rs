@@ -4,8 +4,7 @@ use std::path::PathBuf;
 
 mod app;
 mod events;
-mod models;
-mod parser;
+use spark_core::parser;
 mod ui;
 
 use app::App;

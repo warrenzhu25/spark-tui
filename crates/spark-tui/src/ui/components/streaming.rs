@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::models::{StreamingQueryStatus, SparkEventLog};
+use spark_core::models::{StreamingQueryStatus, SparkEventLog};
 
 pub struct StreamingTab;
 

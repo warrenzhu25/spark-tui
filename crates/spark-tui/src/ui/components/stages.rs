@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::models::{StageStatus, SparkEventLog};
+use spark_core::models::{StageStatus, SparkEventLog};
 
 pub struct StagesTab;
 

@@ -1,0 +1,438 @@
+use std::collections::BTreeMap;
+use std::io::{BufReader, Write};
+use std::path::PathBuf;
+
+use proptest::prelude::*;
+use spark_core::align::{align_stages, MatchBasis};
+use spark_core::diff::{analyze_snapshot, diff_snapshots, Dimension, FindingCategory, Verdict};
+use spark_core::ingest::{load_snapshot, parse_event_log_reader, save_snapshot};
+use spark_core::metric::MetricId;
+use spark_core::model::{
+    AppMeta, AppSnapshot, Capabilities, DistSketch, ExecutorTimelineSummary, SqlExecutionRecord,
+    StageRecord,
+};
+
+fn make_stage(
+    id: u64,
+    name: &str,
+    rdds: &[&str],
+    wall_ms: u64,
+    task_durs: &[f64],
+    disk_spill: f64,
+    input_bytes: f64,
+) -> StageRecord {
+    let mut metrics = BTreeMap::new();
+    let mut dur_sketch = DistSketch::new();
+    for &d in task_durs {
+        dur_sketch.add(d);
+    }
+    if !dur_sketch.is_empty() {
+        metrics.insert(MetricId::TaskDurationMs, dur_sketch);
+    }
+    if disk_spill > 0.0 {
+        let mut s = DistSketch::new();
+        s.add(disk_spill);
+        metrics.insert(MetricId::DiskSpillBytes, s);
+    }
+    if input_bytes > 0.0 {
+        let mut s = DistSketch::new();
+        s.add(input_bytes);
+        metrics.insert(MetricId::InputBytes, s);
+    }
+    StageRecord {
+        stage_id: id,
+        attempt_id: 0,
+        name: name.to_string(),
+        details: String::new(),
+        parent_ids: Vec::new(),
+        rdd_names: rdds.iter().map(|s| s.to_string()).collect(),
+        num_tasks: task_durs.len() as u64,
+        completed_tasks: task_durs.len() as u64,
+        failed_tasks: 0,
+        submission_time_ms: Some(1000),
+        completion_time_ms: Some(1000 + wall_ms as i64),
+        wall_time_ms: wall_ms,
+        failed: false,
+        failure_reason: None,
+        sql_execution_id: Some(1),
+        metrics,
+    }
+}
+
+fn make_snapshot(app_id: &str, wall_ms: u64, stages: Vec<StageRecord>) -> AppSnapshot {
+    AppSnapshot {
+        schema_version: AppSnapshot::CURRENT_SCHEMA_VERSION,
+        meta: AppMeta {
+            app_id: app_id.to_string(),
+            app_name: "tpcds-q64".to_string(),
+            spark_version: "4.0.0".to_string(),
+            user: "warren".to_string(),
+            start_time_ms: 1000,
+            end_time_ms: Some(1000 + wall_ms as i64),
+            wall_time_ms: wall_ms,
+            source_uri: "test".to_string(),
+            skipped_lines: 0,
+        },
+        capabilities: Capabilities {
+            has_config: true,
+            has_jobs_and_stages: true,
+            has_task_distributions: true,
+            has_sql_plans: true,
+            has_executor_timeline: true,
+        },
+        config: BTreeMap::new(),
+        jobs: Vec::new(),
+        stages,
+        sql_executions: Vec::new(),
+        executors: ExecutorTimelineSummary::default(),
+    }
+}
+
+#[test]
+fn dist_sketch_bounded_memory_and_accuracy() {
+    let mut sketch = DistSketch::new();
+    for i in 1..=20_000 {
+        sketch.add(i as f64);
+    }
+    assert_eq!(sketch.count, 20_000);
+    assert_eq!(sketch.min, 1.0);
+    assert_eq!(sketch.max, 20_000.0);
+    assert!((sketch.p50() - 10_000.0).abs() < 200.0);
+    assert!((sketch.p99() - 19_800.0).abs() < 300.0);
+}
+
+#[test]
+fn bhj_to_smj_regression_with_renumbered_stages_and_causal_links() {
+    let mut base = make_snapshot(
+        "app-base",
+        60_000,
+        vec![make_stage(
+            14,
+            "collect at Query.scala:42",
+            &["MapPartitionsRDD", "ShuffledRowRDD"],
+            40_000,
+            &[1000.0, 1050.0, 1100.0, 1200.0],
+            0.0,
+            1_000_000_000.0,
+        )],
+    );
+    base.config.insert(
+        "spark.sql.autoBroadcastJoinThreshold".to_string(),
+        "10485760".to_string(),
+    );
+    base.config
+        .insert("spark.app.id".to_string(), "app-base".to_string());
+    base.sql_executions.push(SqlExecutionRecord {
+        execution_id: 1,
+        description: "q64".to_string(),
+        physical_plan_description: "== Physical Plan ==\n+- BroadcastHashJoin\n   +- BroadcastExchange".to_string(),
+        start_time_ms: 1000,
+        end_time_ms: Some(50_000),
+        duration_ms: 49_000,
+        operators: vec!["BroadcastHashJoin".into(), "BroadcastExchange".into()],
+        join_strategies: vec!["BroadcastHashJoin".into()],
+        exchange_count: 1,
+        aqe_enabled: true,
+    });
+
+    // Candidate has shifted stage_id (14 -> 18) and shifted line number (:42 -> :49)
+    let mut cand_stage = make_stage(
+        18,
+        "collect at Query.scala:49",
+        &["MapPartitionsRDD", "ShuffledRowRDD"],
+        100_000,
+        &[1100.0, 1150.0, 1200.0, 12_000.0], // 10x skew
+        256.0 * 1024.0 * 1024.0,              // 256 MiB disk spill
+        1_010_000_000.0,
+    );
+    cand_stage.sql_execution_id = Some(3);
+    let mut cand = make_snapshot("app-cand", 120_000, vec![cand_stage]);
+    cand.config.insert(
+        "spark.sql.autoBroadcastJoinThreshold".to_string(),
+        "-1".to_string(),
+    );
+    cand.config
+        .insert("spark.app.id".to_string(), "app-cand".to_string());
+    cand.sql_executions.push(SqlExecutionRecord {
+        execution_id: 3,
+        description: "q64".to_string(),
+        physical_plan_description: "== Physical Plan ==\n+- SortMergeJoin\n   +- Exchange\n   +- Exchange".to_string(),
+        start_time_ms: 1000,
+        end_time_ms: Some(115_000),
+        duration_ms: 114_000,
+        operators: vec!["SortMergeJoin".into(), "Exchange".into(), "Exchange".into()],
+        join_strategies: vec!["SortMergeJoin".into()],
+        exchange_count: 2,
+        aqe_enabled: true,
+    });
+
+    let report = diff_snapshots(&base, &cand);
+    assert_eq!(report.summary.verdict, Verdict::Regression);
+    assert_eq!(report.summary.matched_stages, 1);
+    assert_eq!(report.summary.noise_config_changes_hidden, 1);
+    assert_eq!(report.summary.perf_config_changes, 1);
+    assert_eq!(report.stage_diffs[0].baseline_stage_id, 14);
+    assert_eq!(report.stage_diffs[0].candidate_stage_id, 18);
+    assert_eq!(report.stage_diffs[0].match_basis, MatchBasis::StructuralExact);
+
+    // Stage finding must be causally linked to SQL Plan and Config findings.
+    let stage_finding = report
+        .findings
+        .iter()
+        .find(|f| f.dimension == Dimension::Stage)
+        .expect("expected stage finding");
+    assert_eq!(stage_finding.category, FindingCategory::Skew);
+    assert!(
+        !stage_finding.linked_to.is_empty(),
+        "expected causal links to plan/config"
+    );
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.category == FindingCategory::PlanRegression));
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.category == FindingCategory::ConfigChange));
+}
+
+#[test]
+fn volume_growth_does_not_trigger_false_regression() {
+    let base = make_snapshot(
+        "app-base",
+        100_000,
+        vec![make_stage(
+            0,
+            "scan",
+            &["FileScanRDD"],
+            100_000,
+            &[1000.0, 1000.0],
+            0.0,
+            1_000_000_000.0,
+        )],
+    );
+    // Input grew +50%, wall time grew +48% -> per-byte cost improved slightly
+    let cand = make_snapshot(
+        "app-cand",
+        148_000,
+        vec![make_stage(
+            0,
+            "scan",
+            &["FileScanRDD"],
+            100_000, // per-stage wall unchanged (more parallelism/tasks)
+            &[1000.0, 1000.0],
+            0.0,
+            1_500_000_000.0,
+        )],
+    );
+    let report = diff_snapshots(&base, &cand);
+    assert_eq!(report.summary.verdict, Verdict::VolumeGrowth);
+}
+
+#[test]
+fn zstd_eventlog_and_snapshot_roundtrip() {
+    let ndjson = concat!(
+        r#"{"Event":"SparkListenerLogStart","Spark Version":"4.0.0"}"#, "\n",
+        r#"{"Event":"SparkListenerApplicationStart","App Name":"demo","App ID":"app-1","Timestamp":1000,"User":"warren"}"#, "\n",
+        r#"{"Event":"SparkListenerEnvironmentUpdate","Spark Properties":{"spark.sql.shuffle.partitions":"200"}}"#, "\n",
+        r#"{"Event":"SparkListenerStageSubmitted","Stage Info":{"Stage ID":0,"Stage Attempt ID":0,"Stage Name":"count at Demo.scala:10","Number of Tasks":2,"Parent IDs":[],"RDD Info":[{"Name":"FileScanRDD"}],"Submission Time":1000}}"#, "\n",
+        r#"{"Event":"SparkListenerTaskEnd","Stage ID":0,"Stage Attempt ID":0,"Task Info":{"Task ID":0,"Launch Time":1000,"Finish Time":2000,"Failed":false},"Task End Reason":{"Reason":"Success"},"Task Metrics":{"Executor Run Time":950,"JVM GC Time":50,"Disk Bytes Spilled":0,"Input Metrics":{"Bytes Read":1048576,"Records Read":1000}}}"#, "\n",
+        r#"{"Event":"SparkListenerStageCompleted","Stage Info":{"Stage ID":0,"Stage Attempt ID":0,"Stage Name":"count at Demo.scala:10","Submission Time":1000,"Completion Time":2000}}"#, "\n",
+        r#"{"Event":"SparkListenerApplicationEnd","Timestamp":2500}"#, "\n",
+    );
+
+    // Parse from reader
+    let from_reader = parse_event_log_reader(BufReader::new(ndjson.as_bytes()), "mem").unwrap();
+    assert_eq!(from_reader.meta.app_id, "app-1");
+    assert_eq!(from_reader.meta.wall_time_ms, 1500);
+    assert_eq!(from_reader.stages.len(), 1);
+
+    // Compress as .zst and load via load_snapshot
+    let tmp_dir = std::env::temp_dir().join("spark_core_test_zst");
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let zst_path = tmp_dir.join("eventlog.zst");
+    {
+        let f = std::fs::File::create(&zst_path).unwrap();
+        let mut enc = zstd::stream::write::Encoder::new(f, 3).unwrap();
+        enc.write_all(ndjson.as_bytes()).unwrap();
+        enc.finish().unwrap();
+    }
+    let from_zst = load_snapshot(&zst_path).unwrap();
+    assert_eq!(from_zst.meta.app_id, from_reader.meta.app_id);
+    assert_eq!(from_zst.stages.len(), 1);
+
+    // Save & load `.snap.zst`
+    let snap_path = tmp_dir.join("base.snap.zst");
+    save_snapshot(&from_zst, &snap_path).unwrap();
+    let loaded = load_snapshot(&snap_path).unwrap();
+    assert_eq!(loaded, from_zst);
+
+    // Non-.snap.zst path must be rejected by save_snapshot
+    assert!(save_snapshot(&from_zst, &tmp_dir.join("bad.zst")).is_err());
+
+    // Unsupported .lz4 codec must fail fast with a clear error
+    let lz4_path = tmp_dir.join("eventlog.lz4");
+    std::fs::write(&lz4_path, b"LZ4Block...").unwrap();
+    assert!(load_snapshot(&lz4_path).is_err());
+
+    // Compacted rolling v2 directory (`events_2_app.zstd.compact`) must decompress and skip old files
+    let roll_dir = tmp_dir.join("eventlog_v2_app-1");
+    let _ = std::fs::create_dir_all(&roll_dir);
+    std::fs::write(roll_dir.join("events_1_app-1"), "not-valid-should-be-skipped\n").unwrap();
+    {
+        let f = std::fs::File::create(roll_dir.join("events_2_app-1.zstd.compact")).unwrap();
+        let mut enc = zstd::stream::write::Encoder::new(f, 3).unwrap();
+        enc.write_all(ndjson.as_bytes()).unwrap();
+        enc.finish().unwrap();
+    }
+    let from_compact = load_snapshot(&roll_dir).unwrap();
+    assert_eq!(from_compact.meta.app_id, "app-1");
+    assert_eq!(from_compact.meta.skipped_lines, 0);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn causal_linking_is_scoped_to_matching_sql_execution() {
+    let mut base = make_snapshot(
+        "app-base",
+        60_000,
+        vec![make_stage(0, "stage_a", &["RDD"], 20_000, &[100.0, 100.0], 0.0, 1e6)],
+    );
+    base.sql_executions.push(SqlExecutionRecord {
+        execution_id: 1,
+        description: "q1".into(),
+        join_strategies: vec!["BroadcastHashJoin".into()],
+        exchange_count: 1,
+        ..SqlExecutionRecord::default()
+    });
+    base.sql_executions.push(SqlExecutionRecord {
+        execution_id: 2,
+        description: "q2".into(),
+        join_strategies: vec!["BroadcastHashJoin".into()],
+        exchange_count: 1,
+        ..SqlExecutionRecord::default()
+    });
+
+    let mut cand_stage = make_stage(
+        0,
+        "stage_a",
+        &["RDD"],
+        50_000,
+        &[100.0, 1_000.0],
+        200.0 * 1024.0 * 1024.0,
+        1e6,
+    );
+    cand_stage.sql_execution_id = Some(1);
+    let mut cand = make_snapshot("app-cand", 90_000, vec![cand_stage]);
+    cand.sql_executions.push(SqlExecutionRecord {
+        execution_id: 1,
+        description: "q1".into(),
+        join_strategies: vec!["BroadcastNestedLoopJoin".into()], // BHJ -> BNLJ downgrade!
+        exchange_count: 1,
+        ..SqlExecutionRecord::default()
+    });
+    cand.sql_executions.push(SqlExecutionRecord {
+        execution_id: 2,
+        description: "q2".into(),
+        join_strategies: vec!["SortMergeJoin".into()],
+        exchange_count: 2,
+        ..SqlExecutionRecord::default()
+    });
+
+    let report = diff_snapshots(&base, &cand);
+    let stage_f = report
+        .findings
+        .iter()
+        .find(|f| f.dimension == Dimension::Stage)
+        .unwrap();
+    let q1_plan_f = report
+        .findings
+        .iter()
+        .find(|f| f.dimension == Dimension::SqlPlan && f.summary.contains("q1"))
+        .unwrap();
+    let q2_plan_f = report
+        .findings
+        .iter()
+        .find(|f| f.dimension == Dimension::SqlPlan && f.summary.contains("q2"))
+        .unwrap();
+    assert!(stage_f.linked_to.contains(&q1_plan_f.id));
+    assert!(!stage_f.linked_to.contains(&q2_plan_f.id));
+}
+
+#[test]
+fn existing_test_logs_parse_and_analyze() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let skew_log = manifest_dir.join("../../test-logs/data-skew-scenario.json");
+    if skew_log.exists() {
+        let snap = load_snapshot(&skew_log).unwrap();
+        assert!(!snap.stages.is_empty());
+        let findings = analyze_snapshot(&snap);
+        assert!(
+            findings.iter().any(|f| f.category == FindingCategory::Skew),
+            "expected skew finding on data-skew-scenario.json, got: {findings:?}"
+        );
+    }
+}
+
+proptest! {
+    #[test]
+    fn diff_self_is_always_unchanged(
+        wall_ms in 1_000u64..1_000_000u64,
+        stage_offset in 0u64..1000u64,
+        t1 in 100.0f64..10_000.0f64,
+        t2 in 100.0f64..10_000.0f64,
+    ) {
+        let snap = make_snapshot(
+            "app-self",
+            wall_ms,
+            vec![
+                make_stage(stage_offset, "agg at Job.scala:10", &["ShuffledRowRDD"], wall_ms / 2, &[t1, t2], 0.0, 1e6),
+                make_stage(stage_offset + 1, "join at Job.scala:20", &["MapPartitionsRDD"], wall_ms / 2, &[t2, t1], 0.0, 2e6),
+            ],
+        );
+        let report = diff_snapshots(&snap, &snap);
+        prop_assert_eq!(report.summary.verdict, Verdict::Unchanged);
+        prop_assert!(report.findings.is_empty());
+        prop_assert!(report.config_diffs.is_empty());
+        prop_assert_eq!(report.summary.matched_stages, 2);
+    }
+
+    #[test]
+    fn stage_alignment_is_invariant_to_id_renumbering(
+        offset_a in 0u64..500u64,
+        offset_b in 500u64..1000u64,
+    ) {
+        let a = vec![
+            make_stage(offset_a, "scan at ETL.scala:11", &["FileScanRDD"], 1000, &[100.0], 0.0, 1e6),
+            make_stage(offset_a + 1, "join at ETL.scala:22", &["ShuffledRowRDD"], 2000, &[200.0], 0.0, 2e6),
+            make_stage(offset_a + 2, "write at ETL.scala:33", &["MapPartitionsRDD"], 1500, &[150.0], 0.0, 1e6),
+        ];
+        // Reverse order AND completely different stage IDs
+        let b = vec![
+            make_stage(offset_b + 9, "write at ETL.scala:99", &["MapPartitionsRDD"], 1500, &[150.0], 0.0, 1e6),
+            make_stage(offset_b + 3, "scan at ETL.scala:44", &["FileScanRDD"], 1000, &[100.0], 0.0, 1e6),
+            make_stage(offset_b + 7, "join at ETL.scala:55", &["ShuffledRowRDD"], 2000, &[200.0], 0.0, 2e6),
+        ];
+        let align = align_stages(&a, &b);
+        prop_assert_eq!(align.matched.len(), 3);
+        prop_assert!(align.only_baseline.is_empty());
+        prop_assert!(align.only_candidate.is_empty());
+        for m in align.matched {
+            prop_assert_eq!(m.basis, MatchBasis::StructuralExact);
+            prop_assert_eq!(m.confidence, 1.0);
+        }
+    }
+
+    #[test]
+    fn wall_time_delta_is_antisymmetric(
+        wall_a in 1_000u64..500_000u64,
+        wall_b in 1_000u64..500_000u64,
+    ) {
+        let a = make_snapshot("a", wall_a, vec![]);
+        let b = make_snapshot("b", wall_b, vec![]);
+        let ab = diff_snapshots(&a, &b);
+        let ba = diff_snapshots(&b, &a);
+        prop_assert!((ab.summary.wall_time.abs_delta + ba.summary.wall_time.abs_delta).abs() < 1e-6);
+    }
+}

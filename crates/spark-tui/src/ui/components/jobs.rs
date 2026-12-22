@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::models::{JobStatus, SparkEventLog};
+use spark_core::models::{JobStatus, SparkEventLog};
 
 pub struct JobsTab;
 

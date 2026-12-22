@@ -5,7 +5,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::models::SparkEventLog;
+use spark_core::models::SparkEventLog;
 use std::collections::HashMap;
 
 pub struct EnvironmentTab;

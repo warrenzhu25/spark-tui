@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::models::{TaskStatus, SparkEventLog};
+use spark_core::models::{TaskStatus, SparkEventLog};
 
 pub struct TasksTab;
 
