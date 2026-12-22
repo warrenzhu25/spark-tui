@@ -192,6 +192,8 @@ pub fn snapshot_from_shs_json(
             .and_then(|a| a.get("appSparkVersion").and_then(|v| v.as_str()))
             .unwrap_or("")
             .to_string(),
+        engine: crate::model::ExecutionEngine::VanillaSpark,
+        engine_version: None,
         user: latest
             .and_then(|a| a.get("sparkUser").and_then(|v| v.as_str()))
             .unwrap_or("")
@@ -246,8 +248,7 @@ pub fn snapshot_from_shs_json(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let (operators, join_strategies, exchange_count, aqe_enabled) =
-                parse_physical_plan_summary(&plan);
+            let summary = parse_physical_plan_summary(&plan);
             sql_executions.push(SqlExecutionRecord {
                 execution_id,
                 description: q
@@ -259,10 +260,14 @@ pub fn snapshot_from_shs_json(
                 start_time_ms: parse_iso_ms(q.get("submissionTime")).unwrap_or(0),
                 end_time_ms: None,
                 duration_ms: q.get("duration").and_then(|v| v.as_u64()).unwrap_or(0),
-                operators,
-                join_strategies,
-                exchange_count,
-                aqe_enabled,
+                operators: summary.operators,
+                join_strategies: summary.join_strategies,
+                exchange_count: summary.exchange_count,
+                aqe_enabled: summary.aqe_enabled,
+                native_operators: summary.native_operators,
+                fallback_nodes: 0,
+                native_transitions: summary.native_transitions,
+                fallback_reasons: summary.fallback_reasons,
             });
         }
     }

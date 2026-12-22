@@ -43,6 +43,9 @@ const PERF_CONFIG_PREFIXES: &[&str] = &[
     "spark.dynamicAllocation.",
     "spark.serializer",
     "spark.default.parallelism",
+    "spark.gluten.",
+    "spark.comet.",
+    "spark.plugins",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +82,7 @@ pub enum FindingCategory {
     Skew,
     Spill,
     PlanRegression,
+    NativeFallback,
     ConfigChange,
     GcPressure,
     ExecutorLoss,
@@ -199,6 +203,20 @@ pub struct SqlPlanDelta {
     pub exchange_delta: i64,
     pub aqe_before: bool,
     pub aqe_after: bool,
+    #[serde(default)]
+    pub native_operators_before: usize,
+    #[serde(default)]
+    pub native_operators_after: usize,
+    #[serde(default)]
+    pub fallback_nodes_before: usize,
+    #[serde(default)]
+    pub fallback_nodes_after: usize,
+    #[serde(default)]
+    pub native_transitions_before: usize,
+    #[serde(default)]
+    pub native_transitions_after: usize,
+    #[serde(default)]
+    pub fallback_reasons_after: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -243,6 +261,8 @@ pub struct Finding {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ExecutiveSummary {
     pub verdict: Verdict,
+    #[serde(default)]
+    pub cross_engine: bool,
     pub wall_time: ScalarDelta,
     #[serde(default)]
     pub total_executor_run_time: Option<ScalarDelta>,
@@ -438,6 +458,7 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
     let total_task_failures_after: u64 = candidate.stages.iter().map(|s| s.failed_tasks).sum();
 
     // 5. Cross-dimension findings & causal linking
+    let cross_engine = baseline.meta.engine != candidate.meta.engine;
     let only_cand_stages: Vec<&crate::model::StageRecord> = stage_align
         .only_candidate
         .iter()
@@ -455,6 +476,9 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
             })
             .collect();
     let findings = build_findings(
+        baseline.meta.engine,
+        candidate.meta.engine,
+        cross_engine,
         &config_diffs,
         &sql_plan_diffs,
         &stage_diffs,
@@ -477,6 +501,7 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
 
     let summary = ExecutiveSummary {
         verdict,
+        cross_engine,
         wall_time: wall_delta,
         total_executor_run_time: Some(exec_run_delta),
         input_bytes: input_delta,
@@ -693,10 +718,15 @@ fn diff_sql_plans(baseline: &AppSnapshot, candidate: &AppSnapshot) -> Vec<SqlPla
         let downgraded = (bhj_after < bhj_before && shuffle_join_after > shuffle_join_before)
             || bnlj_after > bnlj_before;
         let exchange_delta = b.exchange_count as i64 - a.exchange_count as i64;
+        let native_changed = a.native_operators != b.native_operators
+            || a.fallback_nodes != b.fallback_nodes
+            || a.native_transitions != b.native_transitions
+            || !b.fallback_reasons.is_empty();
         if downgraded
             || exchange_delta != 0
             || a.aqe_enabled != b.aqe_enabled
             || duration_delta.significant
+            || native_changed
         {
             out.push(SqlPlanDelta {
                 baseline_exec_id: a.execution_id,
@@ -713,6 +743,13 @@ fn diff_sql_plans(baseline: &AppSnapshot, candidate: &AppSnapshot) -> Vec<SqlPla
                 exchange_delta,
                 aqe_before: a.aqe_enabled,
                 aqe_after: b.aqe_enabled,
+                native_operators_before: a.native_operators,
+                native_operators_after: b.native_operators,
+                fallback_nodes_before: a.fallback_nodes,
+                fallback_nodes_after: b.fallback_nodes,
+                native_transitions_before: a.native_transitions,
+                native_transitions_after: b.native_transitions,
+                fallback_reasons_after: b.fallback_reasons.clone(),
             });
         }
     }
@@ -804,6 +841,9 @@ fn detect_straggler_hosts(stage: &crate::model::StageRecord) -> Vec<Finding> {
 
 #[allow(clippy::too_many_arguments)]
 fn build_findings(
+    _baseline_engine: crate::model::ExecutionEngine,
+    candidate_engine: crate::model::ExecutionEngine,
+    cross_engine: bool,
     config_diffs: &[ConfigDelta],
     sql_plan_diffs: &[SqlPlanDelta],
     stage_diffs: &[StageDelta],
@@ -852,9 +892,10 @@ fn build_findings(
         ));
     }
 
-    // SQL plan regressions
+    // SQL plan regressions & Native Accelerator (Gluten / Comet) fallback regressions
     for p in sql_plan_diffs {
-        if p.join_strategy_downgraded || p.exchange_delta > 0 || (p.aqe_before && !p.aqe_after) {
+        let exchange_reg = !cross_engine && p.exchange_delta > 0;
+        if p.join_strategy_downgraded || exchange_reg || (p.aqe_before && !p.aqe_after) {
             let mut details = Vec::new();
             if p.join_strategy_downgraded {
                 details.push(format!(
@@ -862,7 +903,7 @@ fn build_findings(
                     format_join_summary(&p.join_strategies_before, &p.join_strategies_after)
                 ));
             }
-            if p.exchange_delta != 0 {
+            if exchange_reg {
                 details.push(format!("exchanges delta: {:+}", p.exchange_delta));
             }
             if p.aqe_before && !p.aqe_after {
@@ -889,6 +930,64 @@ fn build_findings(
                 },
             ));
         }
+
+        if candidate_engine.is_native() {
+            let total_fallback = p.native_operators_after == 0
+                && (p.fallback_nodes_after > 0 || p.duration_delta.abs_delta >= 0.0);
+            let more_fallbacks = p.fallback_nodes_after > p.fallback_nodes_before
+                || p.native_transitions_after > p.native_transitions_before;
+            let cross_engine_slow_with_fallback = cross_engine
+                && p.duration_delta.abs_delta > 0.0
+                && (p.fallback_nodes_after > 0 || p.native_transitions_after > 0);
+
+            if total_fallback || more_fallbacks || cross_engine_slow_with_fallback {
+                let mut details = vec![format!(
+                    "engine: {} | native_ops: {} -> {} | fallback_nodes: {} -> {} | native_transitions: {} -> {}",
+                    candidate_engine.as_str(),
+                    p.native_operators_before,
+                    p.native_operators_after,
+                    p.fallback_nodes_before,
+                    p.fallback_nodes_after,
+                    p.native_transitions_before,
+                    p.native_transitions_after
+                )];
+                if p.fallback_reasons_after.is_empty() {
+                    if candidate_engine == crate::model::ExecutionEngine::Comet {
+                        details.push(
+                            "fallback reasons unavailable in event log (on Spark 4+, enable spark.sql.extendedExplainProviders=org.apache.comet.ExtendedExplainInfo)"
+                                .to_string(),
+                        );
+                    }
+                } else {
+                    for r in p.fallback_reasons_after.iter().take(5) {
+                        details.push(format!("fallback_reason: {r}"));
+                    }
+                }
+                tagged.push((
+                    Some(p.candidate_exec_id),
+                    Finding {
+                        id: String::new(),
+                        severity: if total_fallback || p.duration_delta.abs_delta > 0.0 {
+                            Severity::High
+                        } else {
+                            Severity::Warn
+                        },
+                        dimension: Dimension::SqlPlan,
+                        category: FindingCategory::NativeFallback,
+                        impact_ms: Some(p.duration_delta.abs_delta.round() as i64),
+                        summary: format!(
+                            "SQL #{} -> #{} ({}) native fallback on {}",
+                            p.baseline_exec_id,
+                            p.candidate_exec_id,
+                            p.description,
+                            candidate_engine.as_str()
+                        ),
+                        details,
+                        linked_to: Vec::new(),
+                    },
+                ));
+            }
+        }
     }
 
     // Stage regressions (skew, spill, GC, task failures, wall-time regression)
@@ -902,10 +1001,14 @@ fn build_findings(
             .metrics
             .iter()
             .find(|m| m.metric == MetricId::TaskDurationMs);
-        let gc = st
-            .metrics
-            .iter()
-            .find(|m| m.metric == MetricId::JvmGcTimeMs && m.sum.abs_delta > 0.0);
+        // In cross-engine mode (e.g. Vanilla -> Gluten/Comet), suppress misleading JVM-only GC alerts.
+        let gc = if cross_engine {
+            None
+        } else {
+            st.metrics
+                .iter()
+                .find(|m| m.metric == MetricId::JvmGcTimeMs && m.sum.abs_delta > 0.0)
+        };
         let skew_reg =
             dur.is_some_and(|d| d.skew_after >= 3.0 && d.skew_after > d.skew_before * 1.5);
         let new_failures = st.failed_tasks_after > st.failed_tasks_before;
@@ -1106,15 +1209,25 @@ fn build_findings(
         ));
     }
 
-    // Executor loss / resource shrinkage (only flag cores_delta when run did not speed up)
+    // Executor loss / resource shrinkage (detect native container-kill OOM ExitCode 137 on Gluten/Comet)
+    let container_oom = executor_diff.new_removed_reasons.iter().any(|r| {
+        let rl = r.to_ascii_lowercase();
+        rl.contains("137") || rl.contains("oomkilled") || rl.contains("exceeding memory")
+    });
     let cores_regressed = executor_diff.cores_delta < 0 && wall_delta.abs_delta >= 0.0;
-    if executor_diff.removed_delta > 0 || cores_regressed {
+    if executor_diff.removed_delta > 0 || cores_regressed || container_oom {
         let mut details = Vec::new();
         if executor_diff.removed_delta > 0 {
             details.push(format!(
                 "removed_executors delta: +{}",
                 executor_diff.removed_delta
             ));
+        }
+        if container_oom && candidate_engine.is_native() {
+            details.push(
+                "suspected native off-heap OOM (container killed / ExitCode 137): check spark.executor.memoryOverhead and spark.memory.offHeap.size"
+                    .to_string(),
+            );
         }
         if cores_regressed {
             details.push(format!("total_cores delta: {}", executor_diff.cores_delta));
@@ -1123,7 +1236,9 @@ fn build_findings(
             None,
             Finding {
                 id: String::new(),
-                severity: if executor_diff.removed_delta > 0 {
+                severity: if container_oom {
+                    Severity::Critical
+                } else if executor_diff.removed_delta > 0 {
                     Severity::High
                 } else {
                     Severity::Warn
@@ -1131,7 +1246,14 @@ fn build_findings(
                 dimension: Dimension::Executor,
                 category: FindingCategory::ExecutorLoss,
                 impact_ms: None,
-                summary: "Executor capacity decreased or executor loss increased".to_string(),
+                summary: if container_oom && candidate_engine.is_native() {
+                    format!(
+                        "Native off-heap OOM / container kill on {}",
+                        candidate_engine.as_str()
+                    )
+                } else {
+                    "Executor capacity decreased or executor loss increased".to_string()
+                },
                 details,
                 linked_to: Vec::new(),
             },

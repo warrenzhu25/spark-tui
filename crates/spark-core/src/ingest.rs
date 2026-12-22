@@ -12,8 +12,8 @@ use serde_json::Value;
 use crate::lz4block::Lz4BlockReader;
 use crate::metric::MetricId;
 use crate::model::{
-    AppMeta, AppSnapshot, Capabilities, DistSketch, ExecutorTimelineSummary, HostStageStats,
-    JobRecord, SqlExecutionRecord, StageRecord,
+    AppMeta, AppSnapshot, Capabilities, DistSketch, ExecutionEngine, ExecutorTimelineSummary,
+    HostStageStats, JobRecord, SqlExecutionRecord, StageRecord,
 };
 use crate::shs::load_from_shs;
 
@@ -197,6 +197,8 @@ struct EventLogAccumulator {
     /// Active task launch times keyed by `task_id`, removed on `TaskEnd` to keep memory bounded.
     active_task_launch_ms: HashMap<u64, i64>,
     sql_executions: BTreeMap<u64, SqlExecutionRecord>,
+    /// Latest `GlutenPlanFallbackEvent` per `execution_id` (AQE may emit multiple per execution).
+    gluten_fallbacks: BTreeMap<u64, (usize, usize, Vec<String>)>,
     executors: ExecutorTimelineSummary,
     active_executors: u64,
     min_ts_ms: Option<i64>,
@@ -217,6 +219,7 @@ impl EventLogAccumulator {
             stage_to_sql: HashMap::new(),
             active_task_launch_ms: HashMap::new(),
             sql_executions: BTreeMap::new(),
+            gluten_fallbacks: BTreeMap::new(),
             executors: ExecutorTimelineSummary::default(),
             active_executors: 0,
             min_ts_ms: None,
@@ -659,8 +662,7 @@ impl EventLogAccumulator {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let (operators, join_strategies, exchange_count, aqe_enabled) =
-                    parse_physical_plan_summary(&plan_text);
+                let summary = parse_physical_plan_summary(&plan_text);
                 self.sql_executions.insert(
                     exec_id,
                     SqlExecutionRecord {
@@ -674,10 +676,14 @@ impl EventLogAccumulator {
                         start_time_ms,
                         end_time_ms: None,
                         duration_ms: 0,
-                        operators,
-                        join_strategies,
-                        exchange_count,
-                        aqe_enabled,
+                        operators: summary.operators,
+                        join_strategies: summary.join_strategies,
+                        exchange_count: summary.exchange_count,
+                        aqe_enabled: summary.aqe_enabled,
+                        native_operators: summary.native_operators,
+                        fallback_nodes: 0,
+                        native_transitions: summary.native_transitions,
+                        fallback_reasons: summary.fallback_reasons,
                     },
                 );
             }
@@ -689,13 +695,17 @@ impl EventLogAccumulator {
                         .and_then(|v| v.as_str())
                     {
                         if let Some(sql) = self.sql_executions.get_mut(&exec_id) {
-                            let (operators, join_strategies, exchange_count, _) =
-                                parse_physical_plan_summary(plan_text);
+                            let summary = parse_physical_plan_summary(plan_text);
                             sql.physical_plan_description = plan_text.to_string();
-                            sql.operators = operators;
-                            sql.join_strategies = join_strategies;
-                            sql.exchange_count = exchange_count;
+                            sql.operators = summary.operators;
+                            sql.join_strategies = summary.join_strategies;
+                            sql.exchange_count = summary.exchange_count;
                             sql.aqe_enabled = true;
+                            sql.native_operators = summary.native_operators;
+                            sql.native_transitions = summary.native_transitions;
+                            if !summary.fallback_reasons.is_empty() {
+                                sql.fallback_reasons = summary.fallback_reasons;
+                            }
                         }
                     }
                 }
@@ -713,6 +723,57 @@ impl EventLogAccumulator {
                             sql.duration_ms = end.saturating_sub(sql.start_time_ms).max(0) as u64;
                         }
                     }
+                }
+            }
+            other if other.ends_with("GlutenBuildInfoEvent") => {
+                // Handles both `io.glutenproject.events.GlutenBuildInfoEvent` and `org.apache.gluten.events.GlutenBuildInfoEvent`.
+                let info = event.get("info").unwrap_or(event);
+                if let Some(obj) = info.as_object() {
+                    let mut backend_str = String::new();
+                    let mut version_str: Option<String> = None;
+                    for (k, v) in obj {
+                        let kl = k.to_ascii_lowercase();
+                        if let Some(s) = v.as_str() {
+                            if kl.contains("backend") {
+                                backend_str = s.to_ascii_lowercase();
+                            } else if kl.contains("version") && version_str.is_none() {
+                                version_str = Some(s.to_string());
+                            }
+                        }
+                    }
+                    self.meta.engine = if backend_str.contains("velox") {
+                        ExecutionEngine::GlutenVelox
+                    } else if backend_str.contains("ch") || backend_str.contains("clickhouse") {
+                        ExecutionEngine::GlutenClickHouse
+                    } else {
+                        ExecutionEngine::GlutenUnknown
+                    };
+                    if let Some(v) = version_str {
+                        self.meta.engine_version = Some(v);
+                    }
+                }
+            }
+            other if other.ends_with("GlutenPlanFallbackEvent") => {
+                // Deduped by `executionId` (AQE may post multiple events; keep latest).
+                if let Some(exec_id) = get_u64(event, "executionId") {
+                    let num_gluten = get_u64(event, "numGlutenNodes").unwrap_or(0) as usize;
+                    let num_fallback = get_u64(event, "numFallbackNodes").unwrap_or(0) as usize;
+                    let mut reasons = Vec::new();
+                    if let Some(map) = event
+                        .get("fallbackNodeToReason")
+                        .and_then(|v| v.as_object())
+                    {
+                        for (node, reason) in map {
+                            if let Some(r) = reason.as_str() {
+                                let entry = format!("{node}: {r}");
+                                if !reasons.contains(&entry) {
+                                    reasons.push(entry);
+                                }
+                            }
+                        }
+                    }
+                    self.gluten_fallbacks
+                        .insert(exec_id, (num_gluten, num_fallback, reasons));
                 }
             }
             _ => {}
@@ -743,6 +804,22 @@ impl EventLogAccumulator {
                     }
                 }
             }
+        }
+        // Merge latest GlutenPlanFallbackEvent data into matching SqlExecutionRecords.
+        for (exec_id, (num_gluten, num_fallback, reasons)) in &self.gluten_fallbacks {
+            if let Some(sql) = self.sql_executions.get_mut(exec_id) {
+                if *num_gluten > 0 {
+                    sql.native_operators = sql.native_operators.max(*num_gluten);
+                }
+                sql.fallback_nodes = *num_fallback;
+                if !reasons.is_empty() {
+                    sql.fallback_reasons = reasons.clone();
+                }
+            }
+        }
+        // Detect execution engine from config intent + observed plan operators if not already set by BuildInfo.
+        if self.meta.engine == ExecutionEngine::VanillaSpark {
+            self.meta.engine = detect_engine(&self.config, self.sql_executions.values());
         }
         AppSnapshot {
             schema_version: AppSnapshot::CURRENT_SCHEMA_VERSION,
@@ -784,17 +861,138 @@ fn get_f64(obj: &Value, key: &str) -> Option<f64> {
     })
 }
 
-/// Extract canonical physical operators, join strategies, exchange count, and AQE flag
-/// from Spark's `physicalPlanDescription` string.
-pub fn parse_physical_plan_summary(plan: &str) -> (Vec<String>, Vec<String>, usize, bool) {
-    let mut operators = Vec::new();
-    let mut joins = Vec::new();
-    let mut exchanges = 0usize;
-    let mut aqe = false;
+/// Parsed summary of a Spark/Gluten/Comet physical plan string.
+#[derive(Debug, Clone, Default)]
+pub struct PhysicalPlanSummary {
+    pub operators: Vec<String>,
+    pub join_strategies: Vec<String>,
+    pub exchange_count: usize,
+    pub aqe_enabled: bool,
+    pub native_operators: usize,
+    pub native_transitions: usize,
+    pub fallback_reasons: Vec<String>,
+}
+
+/// Canonicalize a physical operator across Vanilla Spark, Apache Gluten (Velox/CH), and DataFusion Comet.
+/// Returns `(canonical_name, is_native_operator, is_native_fallback_transition)`.
+pub fn canonicalize_operator(op: &str) -> (&str, bool, bool) {
+    // Native-boundary transitions (excludes vanilla Parquet `ColumnarToRow` and opt-in `CometSparkToColumnar`).
+    if matches!(
+        op,
+        "VeloxColumnarToRow"
+            | "RowToVeloxColumnar"
+            | "CHColumnarToRow"
+            | "RowToCHColumnar"
+            | "CometColumnarToRow"
+    ) {
+        return (op, false, true);
+    }
+    if op == "CometSparkToColumnar" {
+        return (op, false, false);
+    }
+
+    // Gluten transformers & columnar operators
+    match op {
+        "BroadcastHashJoinExecTransformer" => return ("BroadcastHashJoin", true, false),
+        "SortMergeJoinExecTransformer" => return ("SortMergeJoin", true, false),
+        "ShuffledHashJoinExecTransformer" => return ("ShuffledHashJoin", true, false),
+        "BroadcastNestedLoopJoinExecTransformer" => {
+            return ("BroadcastNestedLoopJoin", true, false)
+        }
+        "CartesianProductExecTransformer" => return ("CartesianProduct", true, false),
+        "ColumnarExchange" | "ColumnarBroadcastExchange" => return ("Exchange", true, false),
+        // Comet operators
+        "CometBroadcastHashJoin" => return ("BroadcastHashJoin", true, false),
+        "CometSortMergeJoin" => return ("SortMergeJoin", true, false),
+        "CometHashJoin" => return ("ShuffledHashJoin", true, false),
+        "CometExchange" | "CometColumnarExchange" | "CometBroadcastExchange" => {
+            return ("Exchange", true, false)
+        }
+        _ => {}
+    }
+
+    let is_native = op.ends_with("ExecTransformer")
+        || op == "WholeStageTransformer"
+        || op.starts_with("Comet")
+        || op.starts_with("Velox")
+        || op.starts_with("CHNative");
+    (op, is_native, false)
+}
+
+fn detect_engine<'a>(
+    config: &BTreeMap<String, String>,
+    sqls: impl Iterator<Item = &'a SqlExecutionRecord>,
+) -> ExecutionEngine {
+    let plugins = config
+        .get("spark.plugins")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let gluten_enabled = config
+        .get("spark.gluten.enabled")
+        .map(|s| s.eq_ignore_ascii_case("true"))
+        .unwrap_or(true);
+    let comet_enabled = config
+        .get("spark.comet.enabled")
+        .map(|s| s.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    if plugins.contains("gluten") && gluten_enabled {
+        let lib = config
+            .get("spark.gluten.sql.columnar.backend.lib")
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        return if lib.contains("ch") || lib.contains("clickhouse") {
+            ExecutionEngine::GlutenClickHouse
+        } else if lib.contains("velox") || lib.is_empty() {
+            ExecutionEngine::GlutenVelox
+        } else {
+            ExecutionEngine::GlutenUnknown
+        };
+    }
+    if plugins.contains("comet") || comet_enabled {
+        return ExecutionEngine::Comet;
+    }
+
+    for sql in sqls {
+        for op in &sql.operators {
+            if op.starts_with("Comet") {
+                return ExecutionEngine::Comet;
+            }
+            if op.ends_with("ExecTransformer") || op == "WholeStageTransformer" {
+                return ExecutionEngine::GlutenVelox;
+            }
+        }
+    }
+    ExecutionEngine::VanillaSpark
+}
+
+/// Extract canonical physical operators, join strategies, exchange count, AQE flag,
+/// and Gluten/Comet native execution metrics from Spark's `physicalPlanDescription` string.
+pub fn parse_physical_plan_summary(plan: &str) -> PhysicalPlanSummary {
+    let mut out = PhysicalPlanSummary::default();
+    let mut in_comet_extended = false;
 
     for raw_line in plan.lines() {
         let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("==") || trimmed.starts_with('(') {
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.contains("COMET") && trimmed.starts_with("==") {
+            in_comet_extended = true;
+            continue;
+        }
+        if in_comet_extended {
+            if trimmed.starts_with("==") {
+                in_comet_extended = false;
+            } else if trimmed.starts_with('-') || trimmed.contains("Comet") {
+                let reason = trimmed.trim_start_matches('-').trim().to_string();
+                if !reason.is_empty() && !out.fallback_reasons.contains(&reason) {
+                    out.fallback_reasons.push(reason);
+                }
+            }
+            continue;
+        }
+        if trimmed.starts_with("==") || trimmed.starts_with('(') {
             continue;
         }
         // Strip Spark tree-drawing prefixes: `+- `, `:- `, `:  `, `* `, `*(2) `
@@ -806,18 +1004,39 @@ pub fn parse_physical_plan_summary(plan: &str) -> (Vec<String>, Vec<String>, usi
         } else {
             cleaned
         };
-        let op = cleaned
+        let raw_op = cleaned
             .split(|c: char| c.is_whitespace() || c == '(' || c == '[' || c == ',')
             .next()
             .unwrap_or("");
-        if op.is_empty() || !op.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        if raw_op.is_empty()
+            || !raw_op
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase())
+        {
             continue;
         }
+        // Skip Spark formatted-mode detail keys like `Output [2]:`, `Input [3]:`, `Arguments:`, `Location:`
+        if matches!(
+            raw_op,
+            "Output"
+                | "Input"
+                | "Arguments"
+                | "Location"
+                | "Batched"
+                | "DataFilters"
+                | "PushedFilters"
+                | "ReadSchema"
+                | "PartitionFilters"
+        ) {
+            continue;
+        }
+        let (op, is_native, is_transition) = canonicalize_operator(raw_op);
         if op == "AdaptiveSparkPlan" || op == "AQEShuffleRead" {
-            aqe = true;
+            out.aqe_enabled = true;
         }
         if op == "Exchange" || op == "BroadcastExchange" {
-            exchanges += 1;
+            out.exchange_count += 1;
         }
         if matches!(
             op,
@@ -827,9 +1046,15 @@ pub fn parse_physical_plan_summary(plan: &str) -> (Vec<String>, Vec<String>, usi
                 | "BroadcastNestedLoopJoin"
                 | "CartesianProduct"
         ) {
-            joins.push(op.to_string());
+            out.join_strategies.push(op.to_string());
         }
-        operators.push(op.to_string());
+        if is_native {
+            out.native_operators += 1;
+        }
+        if is_transition {
+            out.native_transitions += 1;
+        }
+        out.operators.push(op.to_string());
     }
-    (operators, joins, exchanges, aqe)
+    out
 }

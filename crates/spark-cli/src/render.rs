@@ -54,20 +54,30 @@ fn render_compact_or_md(report: &DiffReport, top: usize, show_all_config: bool) 
     );
     let _ = writeln!(
         out,
-        "Baseline : {} ({}, Spark {}, {})",
+        "Baseline : {} ({}, Spark {}, {}, {})",
         report.baseline.app_id,
         report.baseline.app_name,
         spark_ver(&report.baseline.spark_version),
+        report.baseline.engine.as_str(),
         format_duration_ms(report.baseline.wall_time_ms as f64)
     );
     let _ = writeln!(
         out,
-        "Candidate: {} ({}, Spark {}, {})",
+        "Candidate: {} ({}, Spark {}, {}, {})",
         report.candidate.app_id,
         report.candidate.app_name,
         spark_ver(&report.candidate.spark_version),
+        report.candidate.engine.as_str(),
         format_duration_ms(report.candidate.wall_time_ms as f64)
     );
+    if s.cross_engine {
+        let _ = writeln!(
+            out,
+            "Mode     : Cross-Engine Diff ({} -> {}; JVM-only GC/exchange noise suppressed)",
+            report.baseline.engine.as_str(),
+            report.candidate.engine.as_str()
+        );
+    }
 
     let wall_pct = s
         .wall_time

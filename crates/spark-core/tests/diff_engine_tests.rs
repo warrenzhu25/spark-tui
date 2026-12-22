@@ -10,8 +10,8 @@ use spark_core::ingest::{load_snapshot, parse_event_log_reader, save_snapshot};
 use spark_core::lz4block::{encode_lz4_block, encode_lz4_raw_block, Lz4BlockReader};
 use spark_core::metric::MetricId;
 use spark_core::model::{
-    AppMeta, AppSnapshot, Capabilities, DistSketch, ExecutorTimelineSummary, HostStageStats,
-    SqlExecutionRecord, StageRecord,
+    AppMeta, AppSnapshot, Capabilities, DistSketch, ExecutionEngine, ExecutorTimelineSummary,
+    HostStageStats, SqlExecutionRecord, StageRecord,
 };
 use spark_core::shs::{parse_shs_uri, redact_uri, snapshot_from_shs_json, validate_app_id};
 
@@ -70,6 +70,8 @@ fn make_snapshot(app_id: &str, wall_ms: u64, stages: Vec<StageRecord>) -> AppSna
             app_id: app_id.to_string(),
             app_name: "tpcds-q64".to_string(),
             spark_version: "4.0.0".to_string(),
+            engine: ExecutionEngine::VanillaSpark,
+            engine_version: None,
             user: "warren".to_string(),
             start_time_ms: 1000,
             end_time_ms: Some(1000 + wall_ms as i64),
@@ -138,6 +140,7 @@ fn bhj_to_smj_regression_with_renumbered_stages_and_causal_links() {
         join_strategies: vec!["BroadcastHashJoin".into()],
         exchange_count: 1,
         aqe_enabled: true,
+        ..SqlExecutionRecord::default()
     });
 
     // Candidate has shifted stage_id (14 -> 18) and shifted line number (:42 -> :49)
@@ -170,6 +173,7 @@ fn bhj_to_smj_regression_with_renumbered_stages_and_causal_links() {
         join_strategies: vec!["SortMergeJoin".into()],
         exchange_count: 2,
         aqe_enabled: true,
+        ..SqlExecutionRecord::default()
     });
 
     let report = diff_snapshots(&base, &cand);
@@ -754,6 +758,107 @@ fn inprogress_truncated_and_corrupted_logs_do_not_panic() {
     assert_eq!(snap_zst.meta.app_id, "app-oom-1");
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn gluten_canonicalization_prevents_false_plan_regression_and_captures_fallback_event() {
+    let vanilla_log = concat!(
+        r#"{"Event":"SparkListenerApplicationStart","App Name":"q78","App ID":"app-vanilla","Timestamp":1000,"User":"u"}"#,
+        "\n",
+        r#"{"Event":"SparkListenerSQLExecutionStart","executionId":1,"description":"q78","time":1000,"physicalPlanDescription":"== Physical Plan ==\n+- BroadcastHashJoin\n   :- Exchange\n   +- BroadcastExchange\n"}"#,
+        "\n",
+        r#"{"Event":"SparkListenerSQLExecutionEnd","executionId":1,"time":11000}"#,
+        "\n",
+        r#"{"Event":"SparkListenerApplicationEnd","Timestamp":11000}"#,
+        "\n",
+    );
+    let gluten_log = concat!(
+        r#"{"Event":"SparkListenerApplicationStart","App Name":"q78","App ID":"app-gluten","Timestamp":1000,"User":"u"}"#,
+        "\n",
+        r#"{"Event":"org.apache.gluten.events.GlutenBuildInfoEvent","info":{"Backend":"velox","Version":"1.3.0"}}"#,
+        "\n",
+        r#"{"Event":"SparkListenerEnvironmentUpdate","Spark Properties":{"spark.plugins":"org.apache.gluten.GlutenPlugin","spark.gluten.enabled":"true"}}"#,
+        "\n",
+        r#"{"Event":"SparkListenerSQLExecutionStart","executionId":1,"description":"q78","time":1000,"physicalPlanDescription":"== Physical Plan ==\n+- VeloxColumnarToRow\n   +- BroadcastHashJoinExecTransformer\n      :- ColumnarExchange\n      +- ColumnarBroadcastExchange\n"}"#,
+        "\n",
+        r#"{"Event":"io.glutenproject.events.GlutenPlanFallbackEvent","executionId":1,"numGlutenNodes":5,"numFallbackNodes":1,"fallbackNodeToReason":{"HashAggregate":"stale-pre-aqe"}}"#,
+        "\n",
+        r#"{"Event":"org.apache.gluten.events.GlutenPlanFallbackEvent","executionId":1,"numGlutenNodes":8,"numFallbackNodes":2,"fallbackNodeToReason":{"CustomUdf":"Unsupported ScalaUDF in Velox"}}"#,
+        "\n",
+        r#"{"Event":"SparkListenerExecutorRemoved","Executor ID":"3","Removed Reason":"Container killed by YARN for exceeding memory limits (ExitCode 137)"}"#,
+        "\n",
+        r#"{"Event":"SparkListenerSQLExecutionEnd","executionId":1,"time":15000}"#,
+        "\n",
+        r#"{"Event":"SparkListenerApplicationEnd","Timestamp":15000}"#,
+        "\n",
+    );
+
+    let base = parse_event_log_reader(BufReader::new(vanilla_log.as_bytes()), "vanilla").unwrap();
+    let cand = parse_event_log_reader(BufReader::new(gluten_log.as_bytes()), "gluten").unwrap();
+
+    assert_eq!(base.meta.engine, ExecutionEngine::VanillaSpark);
+    assert_eq!(cand.meta.engine, ExecutionEngine::GlutenVelox);
+    assert_eq!(cand.meta.engine_version.as_deref(), Some("1.3.0"));
+    assert_eq!(
+        cand.sql_executions[0].join_strategies,
+        vec!["BroadcastHashJoin"]
+    );
+    assert_eq!(cand.sql_executions[0].exchange_count, 2);
+    assert_eq!(cand.sql_executions[0].fallback_nodes, 2);
+    assert_eq!(cand.sql_executions[0].native_transitions, 1);
+    assert!(cand.sql_executions[0]
+        .fallback_reasons
+        .iter()
+        .any(|r| r.contains("Unsupported ScalaUDF in Velox")));
+
+    let report = diff_snapshots(&base, &cand);
+    assert!(report.summary.cross_engine);
+    // Canonicalization prevents a false PlanRegression when comparing Vanilla BHJ vs Gluten BHJExecTransformer!
+    assert!(!report
+        .findings
+        .iter()
+        .any(|f| f.category == FindingCategory::PlanRegression));
+    // Real fallback and ExitCode 137 native OOM are surfaced!
+    let fb = report
+        .findings
+        .iter()
+        .find(|f| f.category == FindingCategory::NativeFallback)
+        .expect("expected NativeFallback finding");
+    assert!(fb
+        .details
+        .iter()
+        .any(|d| d.contains("Unsupported ScalaUDF in Velox")));
+    let oom = report
+        .findings
+        .iter()
+        .find(|f| f.category == FindingCategory::ExecutorLoss)
+        .expect("expected native OOM ExecutorLoss finding");
+    assert!(oom.summary.contains("Native off-heap OOM"));
+}
+
+#[test]
+fn comet_native_detection_and_transition_semantics() {
+    let comet_log = concat!(
+        r#"{"Event":"SparkListenerApplicationStart","App Name":"q1","App ID":"app-comet","Timestamp":1000,"User":"u"}"#,
+        "\n",
+        r#"{"Event":"SparkListenerEnvironmentUpdate","Spark Properties":{"spark.plugins":"org.apache.spark.CometPlugin","spark.comet.enabled":"true"}}"#,
+        "\n",
+        r#"{"Event":"SparkListenerSQLExecutionStart","executionId":1,"description":"q1","time":1000,"physicalPlanDescription":"== Physical Plan ==\n+- CometColumnarToRow\n   +- CometBroadcastHashJoin\n      :- CometExchange\n      +- CometSparkToColumnar\n"}"#,
+        "\n",
+        r#"{"Event":"SparkListenerSQLExecutionEnd","executionId":1,"time":5000}"#,
+        "\n",
+        r#"{"Event":"SparkListenerApplicationEnd","Timestamp":5000}"#,
+        "\n",
+    );
+    let snap = parse_event_log_reader(BufReader::new(comet_log.as_bytes()), "comet").unwrap();
+    assert_eq!(snap.meta.engine, ExecutionEngine::Comet);
+    assert_eq!(
+        snap.sql_executions[0].join_strategies,
+        vec!["BroadcastHashJoin"]
+    );
+    assert_eq!(snap.sql_executions[0].exchange_count, 1);
+    // Only CometColumnarToRow counts as a fallback transition; opt-in CometSparkToColumnar does not.
+    assert_eq!(snap.sql_executions[0].native_transitions, 1);
 }
 
 #[test]

@@ -137,11 +137,43 @@ pub struct Capabilities {
     pub has_executor_timeline: bool,
 }
 
+/// Detected Spark execution engine (Vanilla Spark vs native vectorized accelerators).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionEngine {
+    #[default]
+    VanillaSpark,
+    GlutenVelox,
+    GlutenClickHouse,
+    GlutenUnknown,
+    Comet,
+}
+
+impl ExecutionEngine {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::VanillaSpark => "Vanilla Spark",
+            Self::GlutenVelox => "Apache Gluten (Velox)",
+            Self::GlutenClickHouse => "Apache Gluten (ClickHouse)",
+            Self::GlutenUnknown => "Apache Gluten",
+            Self::Comet => "Apache DataFusion Comet",
+        }
+    }
+
+    pub const fn is_native(self) -> bool {
+        !matches!(self, Self::VanillaSpark)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppMeta {
     pub app_id: String,
     pub app_name: String,
     pub spark_version: String,
+    #[serde(default)]
+    pub engine: ExecutionEngine,
+    #[serde(default)]
+    pub engine_version: Option<String>,
     pub user: String,
     pub start_time_ms: i64,
     pub end_time_ms: Option<i64>,
@@ -226,12 +258,24 @@ pub struct SqlExecutionRecord {
     pub duration_ms: u64,
     /// Ordered sequence of canonical physical operator names (e.g. `BroadcastHashJoin`, `Exchange`).
     pub operators: Vec<String>,
-    /// Join operators extracted in order.
+    /// Canonical join operators extracted in order (Gluten/Comet transformers normalized).
     pub join_strategies: Vec<String>,
-    /// Number of Exchange (shuffle/broadcast) operators in the final physical plan.
+    /// Number of Exchange (shuffle/broadcast/columnar) operators in the final physical plan.
     pub exchange_count: usize,
     /// Whether AQE (`AdaptiveSparkPlan`) was observed in the plan.
     pub aqe_enabled: bool,
+    /// Count of native vectorized operators (Gluten `*ExecTransformer` / Comet `Comet*`).
+    #[serde(default)]
+    pub native_operators: usize,
+    /// Count of fallback nodes reported by `GlutenPlanFallbackEvent` (when present).
+    #[serde(default)]
+    pub fallback_nodes: usize,
+    /// Count of native-boundary columnar/row transitions (`VeloxColumnarToRow`, `CometColumnarToRow`, etc.).
+    #[serde(default)]
+    pub native_transitions: usize,
+    /// Deduplicated fallback reasons extracted from `GlutenPlanFallbackEvent` or Comet explain info.
+    #[serde(default)]
+    pub fallback_reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
