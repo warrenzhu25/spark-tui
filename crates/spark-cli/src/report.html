@@ -6,440 +6,1435 @@
 <title>Spark Diff Report</title>
 <style>
   :root {
-    --bg: #0b0f17; --surface: #111827; --surface2: #1a2234; --border: #263147;
-    --text: #f3f4f6; --muted: #94a3b8;
-    --base: #60a5fa; --cand: #f97316; --red: #ef4444; --amber: #f59e0b;
-    --green: #22c55e; --purple: #a78bfa; --cyan: #22d3ee;
+    --bg: #0a0d14; --s1: #111622; --s2: #171e2e; --s3: #1e273a; --line: #253046;
+    --text: #e8ecf4; --muted: #8b97ad; --faint: #58657c;
+    --A: #8b9bb4; --B: #38bdf8;
+    --worse: #f0616d; --worse-bg: rgba(240,97,109,.14); --worse-bd: rgba(240,97,109,.36);
+    --better: #2fbf8f; --better-bg: rgba(47,191,143,.14); --better-bd: rgba(47,191,143,.36);
+    --warn: #f5b841; --warn-bg: rgba(245,184,65,.14); --warn-bd: rgba(245,184,65,.36);
+    --high: #f97316; --high-bg: rgba(249,115,22,.15); --high-bd: rgba(249,115,22,.38);
+    --info: #60a5fa; --info-bg: rgba(96,165,250,.14); --info-bd: rgba(96,165,250,.35);
+    --new-bg: rgba(56,189,248,.16); --new-bd: rgba(56,189,248,.4);
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --bg: #f5f7fb; --s1: #ffffff; --s2: #f1f4f9; --s3: #e7ecf4; --line: #dde3ee;
+      --text: #111827; --muted: #586478; --faint: #8894a8;
+      --A: #64748b; --B: #0284c7;
+      --worse: #d92d3a; --worse-bg: rgba(217,45,58,.10); --worse-bd: rgba(217,45,58,.32);
+      --better: #0f9f6e; --better-bg: rgba(15,159,110,.10); --better-bd: rgba(15,159,110,.32);
+      --warn: #b45309; --warn-bg: rgba(217,119,6,.10); --warn-bd: rgba(217,119,6,.32);
+      --high: #c2410c; --high-bg: rgba(234,88,12,.10); --high-bd: rgba(234,88,12,.32);
+      --info: #2563eb; --info-bg: rgba(37,99,235,.10); --info-bd: rgba(37,99,235,.30);
+      --new-bg: rgba(2,132,199,.12); --new-bd: rgba(2,132,199,.35);
+    }
+  }
+  :root[data-theme="light"] {
+    --bg: #f5f7fb; --s1: #ffffff; --s2: #f1f4f9; --s3: #e7ecf4; --line: #dde3ee;
+    --text: #111827; --muted: #586478; --faint: #8894a8;
+    --A: #64748b; --B: #0284c7;
+    --worse: #d92d3a; --worse-bg: rgba(217,45,58,.10); --worse-bd: rgba(217,45,58,.32);
+    --better: #0f9f6e; --better-bg: rgba(15,159,110,.10); --better-bd: rgba(15,159,110,.32);
+    --warn: #b45309; --warn-bg: rgba(217,119,6,.10); --warn-bd: rgba(217,119,6,.32);
+    --high: #c2410c; --high-bg: rgba(234,88,12,.10); --high-bd: rgba(234,88,12,.32);
+    --info: #2563eb; --info-bg: rgba(37,99,235,.10); --info-bd: rgba(37,99,235,.30);
+    --new-bg: rgba(2,132,199,.12); --new-bd: rgba(2,132,199,.35);
+  }
+  @media print {
+    .topbar .nav, .controls, .seg, .theme-btn, .filter-bar { display: none !important; }
+    details.fold { display: block; }
+    body { background: #fff; color: #111; }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-         background: var(--bg); color: var(--text); line-height: 1.45; }
-  .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 14px 24px;
-            display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-  .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 700; }
-  .run-pills { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
-  .pill { background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; color: var(--text); }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
-  .dot-base { background: var(--base); } .dot-cand { background: var(--cand); }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .muted { color: var(--muted); }
+  .faint { color: var(--faint); }
+  .worse { color: var(--worse); }
+  .better { color: var(--better); }
 
-  .wrap { max-width: 1320px; margin: 0 auto; padding: 20px 24px 48px; }
-  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
-  .b-regression, .b-critical { background: rgba(239,68,68,.18); color: #f87171; border: 1px solid rgba(239,68,68,.4); }
-  .b-high { background: rgba(249,115,22,.18); color: #fb923c; border: 1px solid rgba(249,115,22,.4); }
-  .b-warn, .b-volume_growth { background: rgba(245,158,11,.18); color: #fbbf24; border: 1px solid rgba(245,158,11,.4); }
-  .b-improved { background: rgba(34,197,94,.18); color: #4ade80; border: 1px solid rgba(34,197,94,.4); }
-  .b-unchanged, .b-info { background: rgba(96,165,250,.15); color: #93c5fd; border: 1px solid rgba(96,165,250,.35); }
+  /* Sticky Topbar */
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    background: var(--s1); border-bottom: 1px solid var(--line);
+    padding: 10px 24px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; letter-spacing: -.01em; }
+  .run-strip { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .run-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--s2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; color: var(--text);
+  }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .dot-a { background: var(--A); } .dot-b { background: var(--B); }
+  .nav { margin-left: auto; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .nav a {
+    color: var(--muted); text-decoration: none; font-size: 12px; padding: 4px 9px; border-radius: 6px;
+  }
+  .nav a:hover { color: var(--text); background: var(--s2); }
+  .theme-btn {
+    background: var(--s2); border: 1px solid var(--line); color: var(--text);
+    border-radius: 6px; padding: 4px 9px; font-size: 12px; cursor: pointer;
+  }
+  .theme-btn:hover { background: var(--s3); }
 
-  /* KPI Row */
-  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 18px; }
-  .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
-  .kpi-title { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; display: flex; justify-content: space-between; }
-  .kpi-val { font-size: 20px; font-weight: 700; margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
-  .kpi-sub { font-size: 12px; color: var(--muted); }
-  .mini-bars { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
-  .mbar-row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
-  .mbar-track { flex: 1; height: 6px; background: var(--surface2); border-radius: 999px; overflow: hidden; }
-  .mbar-fill { height: 100%; border-radius: 999px; }
+  .wrap { max-width: 1380px; margin: 0 auto; padding: 20px 24px 56px; }
+  [id^="sec-"] { scroll-margin-top: 64px; }
 
-  /* Charts Row (DataFlint-inspired visual overview) */
-  .charts-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; margin-bottom: 22px; }
-  @media (max-width: 900px) { .charts-grid { grid-template-columns: 1fr; } }
-  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
-  .panel-h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 10px; flex-wrap: wrap; }
+  /* Badges & Pills */
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: .04em; white-space: nowrap;
+  }
+  .b-regression, .b-critical { background: var(--worse-bg); color: var(--worse); border: 1px solid var(--worse-bd); }
+  .b-high { background: var(--high-bg); color: var(--high); border: 1px solid var(--high-bd); }
+  .b-warn, .b-volume_growth { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-bd); }
+  .b-improved { background: var(--better-bg); color: var(--better); border: 1px solid var(--better-bd); }
+  .b-unchanged, .b-info { background: var(--info-bg); color: var(--info); border: 1px solid var(--info-bd); }
+  .b-new { background: var(--new-bg); color: var(--B); border: 1px solid var(--new-bd); }
+  .b-gone { background: var(--s2); color: var(--muted); border: 1px solid var(--line); }
+
+  /* Semantic Delta Pill */
+  .dp {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 1px 7px; border-radius: 5px; font-size: 11.5px; font-weight: 600;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .dp.worse { background: var(--worse-bg); color: var(--worse); }
+  .dp.better { background: var(--better-bg); color: var(--better); }
+  .dp.neutral { background: var(--s2); color: var(--muted); }
+  .dp.new { background: var(--new-bg); color: var(--B); }
+
+  /* Executive Verdict Hero Band */
+  .hero {
+    display: grid; grid-template-columns: 1fr auto; gap: 18px; align-items: center;
+    padding: 16px 20px; border-radius: 10px; margin-bottom: 18px;
+    border: 1px solid var(--line); border-left-width: 4px; background: var(--s1);
+  }
+  .hero.v-regression { border-left-color: var(--worse); background: linear-gradient(90deg, var(--worse-bg), var(--s1) 38%); }
+  .hero.v-improved { border-left-color: var(--better); background: linear-gradient(90deg, var(--better-bg), var(--s1) 38%); }
+  .hero.v-volume_growth { border-left-color: var(--warn); background: linear-gradient(90deg, var(--warn-bg), var(--s1) 38%); }
+  .hero.v-unchanged { border-left-color: var(--info); }
+  @media (max-width: 820px) { .hero { grid-template-columns: 1fr; } }
+  .hero-top { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
+  .hero-title { font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
+  .hero-desc { font-size: 13px; color: var(--muted); margin: 0 0 10px; max-width: 860px; }
+  .driver-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .driver-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    background: var(--s2); border: 1px solid var(--line); color: var(--text);
+    border-radius: 6px; padding: 3px 9px; font-size: 11.5px; cursor: pointer;
+  }
+  .driver-chip:hover { border-color: var(--B); background: var(--s3); }
+  .quad-box {
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    padding: 8px 12px; background: var(--s2); border: 1px solid var(--line); border-radius: 8px;
+  }
+  .quad-cap { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+
+  /* KPI Grid (6 focused cards) */
+  .kpi-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+  @media (max-width: 1180px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 640px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi {
+    background: var(--s1); border: 1px solid var(--line); border-radius: 10px; padding: 13px 14px;
+    display: flex; flex-direction: column; gap: 5px; cursor: pointer; transition: border-color .15s;
+  }
+  .kpi:hover { border-color: var(--B); }
+  .kpi.driver { border-top: 2px solid var(--worse); }
+  .kpi-h { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
+  .kpi-val { font-size: 21px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .kpi-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ab-mini { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+  .ab-row { display: grid; grid-template-columns: 14px 1fr auto; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .ab-track { height: 6px; background: var(--s2); border-radius: 999px; overflow: hidden; }
+  .ab-fill-a { height: 100%; background: var(--A); border-radius: 999px; }
+  .ab-fill-b { height: 100%; background: var(--B); border-radius: 999px; }
+
+  /* Charts Row */
+  .charts-grid { display: grid; grid-template-columns: 1.45fr 1fr; gap: 14px; margin-bottom: 24px; }
+  @media (max-width: 960px) { .charts-grid { grid-template-columns: 1fr; } }
+  .panel { background: var(--s1); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .panel-h { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
   .panel-title { font-size: 14px; font-weight: 600; }
-  .legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .panel-sub { font-size: 11.5px; color: var(--muted); }
 
-  /* Bar Chart */
-  .bar-chart { display: flex; flex-direction: column; gap: 10px; }
-  .bc-item { display: grid; grid-template-columns: 115px 1fr 78px; align-items: center; gap: 10px; font-size: 12px; }
-  .bc-label { color: var(--text); font-family: ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .bc-bars { display: flex; flex-direction: column; gap: 3px; }
-  .bc-bar { height: 8px; border-radius: 4px; min-width: 2px; transition: width .2s; }
-  .bc-delta { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  /* Segmented Control */
+  .seg { display: inline-flex; background: var(--s2); border: 1px solid var(--line); border-radius: 7px; padding: 2px; gap: 2px; }
+  .seg button {
+    background: transparent; border: none; color: var(--muted); font-size: 11.5px; font-weight: 500;
+    padding: 3px 9px; border-radius: 5px; cursor: pointer; white-space: nowrap;
+  }
+  .seg button:hover { color: var(--text); }
+  .seg button.active { background: var(--s3); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.18); }
 
-  /* Donut Chart */
-  .donut-wrap { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; justify-content: center; }
-  .donut-legend { display: flex; flex-direction: column; gap: 7px; font-size: 12px; min-width: 170px; }
-  .dl-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .dl-left { display: flex; align-items: center; gap: 6px; color: var(--text); }
-  .dl-val { color: var(--muted); font-variant-numeric: tabular-nums; }
+  /* Stage Movers Chart */
+  .chart-list { display: flex; flex-direction: column; gap: 8px; }
+  .cm-row {
+    display: grid; grid-template-columns: 150px 1fr 124px; align-items: center; gap: 10px;
+    padding: 4px 6px; border-radius: 6px; cursor: pointer;
+  }
+  .cm-row:hover { background: var(--s2); }
+  .cm-lbl { display: flex; align-items: center; gap: 5px; font-size: 12px; min-width: 0; }
+  .cm-id { font-weight: 600; white-space: nowrap; }
+  .cm-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
 
-  /* Sections & Tables */
-  .sec-head { display: flex; align-items: center; justify-content: space-between; margin: 22px 0 10px; flex-wrap: wrap; gap: 10px; }
-  .sec-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
-  .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  input[type=search] { background: var(--surface); border: 1px solid var(--border); color: var(--text);
-                       padding: 5px 10px; border-radius: 6px; min-width: 210px; font-size: 12px; }
-  label.toggle { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; cursor: pointer; }
-  .tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+  /* Diverging Bar Primitive */
+  .dbar {
+    position: relative; display: inline-block; width: 100%; min-width: 84px; height: 12px;
+    background: var(--s2); border-radius: 4px; overflow: hidden; vertical-align: middle;
+  }
+  .dbar::before {
+    content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--line); z-index: 2;
+  }
+  .dbar > i { position: absolute; top: 2px; bottom: 2px; border-radius: 2px; display: block; }
+  .dbar > i.right { left: 50%; background: var(--worse); }
+  .dbar > i.left { right: 50%; background: var(--better); }
+  .dbar.sm { width: 76px; min-width: 76px; height: 9px; }
+
+  /* Paired A/B Bar in Chart */
+  .pbar { display: flex; flex-direction: column; gap: 3px; }
+  .pbar-row { display: flex; align-items: center; gap: 6px; }
+  .pbar-track { flex: 1; height: 7px; background: var(--s2); border-radius: 3px; overflow: hidden; }
+  .pbar-a { height: 100%; background: var(--A); border-radius: 3px; }
+  .pbar-b { height: 100%; background: var(--B); border-radius: 3px; }
+  .pbar-val { font-size: 10.5px; color: var(--muted); min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+
+  /* Category Impact Chart & Donut */
+  .cat-row {
+    display: grid; grid-template-columns: 128px 1fr 94px; align-items: center; gap: 10px;
+    padding: 5px 6px; border-radius: 6px; cursor: pointer; font-size: 12px;
+  }
+  .cat-row:hover { background: var(--s2); }
+  .cat-row.dim { opacity: .38; }
+  .cat-row.active { background: var(--s2); outline: 1px solid var(--B); }
+  .cat-name { display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cat-cnt { font-size: 10.5px; color: var(--muted); background: var(--s2); border: 1px solid var(--line); border-radius: 999px; padding: 0 5px; }
+  .donut-wrap { display: flex; align-items: center; justify-content: center; gap: 22px; flex-wrap: wrap; padding: 6px 0; }
+  .donut-leg { display: flex; flex-direction: column; gap: 7px; min-width: 175px; font-size: 12px; }
+  .dl-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 3px 6px; border-radius: 5px; cursor: pointer; }
+  .dl-row:hover { background: var(--s2); }
+  .dl-row.active { background: var(--s2); outline: 1px solid var(--B); }
+
+  /* Sections, Filter Bars & Tables */
+  .sec-head { display: flex; align-items: center; justify-content: space-between; margin: 24px 0 10px; flex-wrap: wrap; gap: 10px; }
+  .sec-head h2 { margin: 0; font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .cnt-pill { font-size: 11.5px; font-weight: 600; color: var(--muted); background: var(--s2); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+  .filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .chip-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    background: var(--s1); border: 1px solid var(--line); color: var(--muted);
+    border-radius: 999px; padding: 3px 10px; font-size: 11.5px; cursor: pointer;
+  }
+  .chip-btn:hover { color: var(--text); border-color: var(--muted); }
+  .chip-btn.active { color: var(--text); background: var(--s3); border-color: var(--B); font-weight: 600; }
+  input[type="search"] {
+    background: var(--s1); border: 1px solid var(--line); color: var(--text);
+    padding: 5px 10px; border-radius: 7px; min-width: 200px; font-size: 12px;
+  }
+  input[type="search"]:focus { outline: 1px solid var(--B); border-color: var(--B); }
+
+  .tbl-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--s1); }
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  th, td { padding: 9px 11px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
-  th { background: var(--surface2); color: var(--muted); font-weight: 600; white-space: nowrap; user-select: none; }
-  th.sortable { cursor: pointer; } th.sortable:hover { color: var(--text); }
-  tr:last-child td { border-bottom: none; }
-  tr.f-row:hover { background: rgba(96,165,250,.05); }
-  tr.f-row.highlight { background: rgba(96,165,250,.14); }
-  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .pos { color: #f87171; } .neg { color: #4ade80; } .mono { font-family: ui-monospace, monospace; }
-  .cp-tag { color: var(--amber); font-weight: 700; font-size: 11px; }
-  .link-pill { cursor: pointer; color: var(--purple); background: rgba(167,139,250,.14); border: 1px solid rgba(167,139,250,.35);
-               border-radius: 4px; padding: 1px 6px; margin-right: 4px; font-family: ui-monospace, monospace; font-size: 11px; display: inline-block; }
-  .diff-chip { display: inline-block; background: var(--surface2); border: 1px solid var(--border); border-radius: 4px;
-               padding: 2px 6px; margin: 2px 4px 2px 0; font-size: 11.5px; color: #cbd5e1; }
-  details.fold { margin-top: 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
-  details.fold summary { padding: 12px 16px; cursor: pointer; font-weight: 600; font-size: 14px; list-style: none;
-                         display: flex; justify-content: space-between; align-items: center; }
+  thead th {
+    position: sticky; top: 0; z-index: 2;
+    background: var(--s2); color: var(--muted); font-weight: 600; font-size: 11.5px;
+    padding: 9px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; user-select: none;
+  }
+  thead th.sortable { cursor: pointer; }
+  thead th.sortable:hover { color: var(--text); }
+  thead th.sorted { color: var(--text); }
+  tbody td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr.data-row:hover { background: rgba(56,189,248,.05); }
+  tbody tr.data-row.flash { background: rgba(56,189,248,.22); transition: background 1.2s ease-out; }
+  tbody tr.data-row.linked-hover { background: rgba(56,189,248,.11); }
+  tr.sev-critical td:first-child { box-shadow: inset 3px 0 0 var(--worse); }
+  tr.sev-high td:first-child { box-shadow: inset 3px 0 0 var(--high); }
+  tr.sev-warn td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+  tr.sev-info td:first-child { box-shadow: inset 3px 0 0 var(--info); }
+
+  .exp-btn {
+    background: none; border: none; color: var(--muted); cursor: pointer;
+    font-size: 12px; width: 22px; height: 22px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .exp-btn:hover { background: var(--s2); color: var(--text); }
+  tr.detail-row td { background: var(--s2); padding: 12px 18px; }
+  .detail-grid { display: grid; gap: 10px; }
+  .detail-tbl { width: auto; min-width: 520px; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--s1); }
+  .detail-tbl th, .detail-tbl td { padding: 5px 10px; font-size: 12px; }
+
+  /* Task Quantile Strip */
+  .q-strip { display: grid; grid-template-columns: 125px 18px 1fr 165px; align-items: center; gap: 8px; font-size: 11.5px; }
+  .q-track { position: relative; height: 14px; background: var(--s1); border: 1px solid var(--line); border-radius: 4px; }
+  .q-whisk { position: absolute; top: 6px; height: 2px; border-radius: 2px; }
+  .q-dot { position: absolute; top: 3px; width: 8px; height: 8px; border-radius: 50%; transform: translateX(-50%); }
+  .q-tick { position: absolute; top: 2px; width: 2px; height: 10px; transform: translateX(-50%); }
+
+  /* Progress Ring (CP share / Native coverage) */
+  .ring-cell { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
+  .ring-svg { width: 16px; height: 16px; transform: rotate(-90deg); flex-shrink: 0; }
+
+  /* Link & Target Buttons */
+  .link-pill {
+    display: inline-block; cursor: pointer; font-size: 11px; font-weight: 600;
+    color: var(--B); background: var(--new-bg); border: 1px solid var(--new-bd);
+    border-radius: 4px; padding: 1px 6px; margin: 1px 3px 1px 0;
+  }
+  .link-pill:hover { filter: brightness(1.15); }
+  .target-btn {
+    background: none; border: none; color: var(--text); padding: 0; font: inherit;
+    cursor: pointer; text-align: left; text-decoration: underline dotted var(--faint); text-underline-offset: 3px;
+  }
+  .target-btn:hover { color: var(--B); text-decoration-color: var(--B); }
+  .join-chip {
+    display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px;
+    border: 1px solid var(--line); background: var(--s2); margin: 1px 4px 1px 0;
+  }
+  .join-chip.rm { text-decoration: line-through; color: var(--muted); }
+  .join-chip.add { color: var(--worse); border-color: var(--worse-bd); background: var(--worse-bg); }
+  .tbl-foot {
+    padding: 8px 12px; font-size: 11.5px; color: var(--muted);
+    background: var(--s2); border-top: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  }
+  .text-btn { background: none; border: none; color: var(--B); cursor: pointer; font-size: 11.5px; padding: 0; text-decoration: underline; }
+
+  /* Fixed <details> Collapsible Sections */
+  details.fold { margin-top: 18px; background: var(--s1); border: 1px solid var(--line); border-radius: 10px; }
+  details.fold summary {
+    padding: 12px 16px; cursor: pointer; font-weight: 600; font-size: 14px; list-style: none;
+    display: flex; align-items: center; gap: 8px;
+  }
   details.fold summary::-webkit-details-marker { display: none; }
+  details.fold summary::before { content: "▸"; color: var(--muted); display: inline-block; transition: transform .15s; }
+  details[open].fold summary::before { transform: rotate(90deg); }
+  details.fold summary .fold-hint { margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 400; }
   .fold-body { padding: 0 16px 16px; }
-  .empty { padding: 16px; color: var(--muted); font-size: 13px; text-align: center; }
+  .empty { padding: 20px; text-align: center; color: var(--muted); font-size: 12.5px; }
+
+  .toast {
+    position: fixed; bottom: 20px; right: 24px; z-index: 60;
+    background: var(--s3); color: var(--text); border: 1px solid var(--B);
+    border-radius: 8px; padding: 8px 14px; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.35);
+    opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .toast.show { opacity: 1; }
+  footer { margin-top: 28px; text-align: center; font-size: 11.5px; color: var(--faint); }
 </style>
 </head>
 <body>
 <div class="topbar">
   <div class="brand">
     <span>Spark Diff</span>
-    <span id="verdict-badge" class="badge"></span>
-    <span id="cross-badge"></span>
+    <span id="top-verdict" class="badge"></span>
+    <span id="top-cross"></span>
   </div>
-  <div id="run-pills" class="run-pills"></div>
+  <div id="run-strip" class="run-strip"></div>
+  <div class="nav">
+    <a href="#sec-overview">Overview</a>
+    <a href="#sec-findings">Findings</a>
+    <a href="#sec-stages">Stages</a>
+    <a href="#sec-plans">Plans</a>
+    <a href="#sec-config">Config</a>
+    <button id="theme-toggle" class="theme-btn" type="button" title="Toggle light/dark theme">Theme</button>
+  </div>
 </div>
 
 <div class="wrap">
+  <div id="sec-overview"></div>
+  <div id="hero-band"></div>
   <div id="kpi-grid" class="kpi-grid"></div>
 
   <div class="charts-grid">
     <div class="panel">
       <div class="panel-h">
-        <div class="panel-title">Top Changed Stages — Wall Time (A vs B)</div>
-        <div class="legend">
-          <span><span class="dot dot-base"></span>Baseline</span>
-          <span><span class="dot dot-cand"></span>Candidate</span>
+        <div>
+          <div class="panel-title">Top Changed Stages — Wall Time</div>
+          <div class="panel-sub" id="chart-stage-sub">Click any row to inspect stage distribution</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <div class="seg" id="stage-sort-seg">
+            <button type="button" data-stage-sort="reg" class="active">Regressions (+&Delta;)</button>
+            <button type="button" data-stage-sort="abs">|&Delta;|</button>
+            <button type="button" data-stage-sort="imp">Improved (&minus;&Delta;)</button>
+            <button type="button" data-stage-sort="pct">&Delta;%</button>
+            <button type="button" data-stage-sort="wall">Wall B</button>
+          </div>
+          <div class="seg" id="stage-view-seg">
+            <button type="button" data-stage-view="div" class="active">&Delta; Bar</button>
+            <button type="button" data-stage-view="ab">A vs B</button>
+          </div>
         </div>
       </div>
-      <div id="stage-bar-chart" class="bar-chart"></div>
+      <div id="stage-chart" class="chart-list"></div>
     </div>
 
     <div class="panel">
       <div class="panel-h">
-        <div class="panel-title">Candidate Time &amp; Regression Breakdown</div>
+        <div>
+          <div class="panel-title">Impact by Finding Category</div>
+          <div class="panel-sub" id="cat-chart-sub">Click a category to filter findings</div>
+        </div>
+        <div class="seg" id="cat-view-seg">
+          <button type="button" data-cat-view="div" class="active">Diverging</button>
+          <button type="button" data-cat-view="donut">Regressions Donut</button>
+        </div>
       </div>
-      <div id="donut-panel" class="donut-wrap"></div>
+      <div id="cat-chart"></div>
     </div>
   </div>
 
-  <div class="sec-head">
-    <h2>Findings Table — Side-by-Side Comparison (<span id="f-count">0</span>)</h2>
-    <div class="controls">
-      <input id="finding-filter" type="search" placeholder="Filter findings..." />
+  <div id="sec-findings" class="sec-head">
+    <h2>Findings <span id="f-count-pill" class="cnt-pill">0</span></h2>
+    <div class="filter-bar">
+      <div class="seg" id="f-dir-seg">
+        <button type="button" data-fdir="all" class="active">All</button>
+        <button type="button" data-fdir="reg">Regressions</button>
+        <button type="button" data-fdir="imp">Improved</button>
+      </div>
+      <div id="f-sev-chips" style="display:flex;gap:5px;flex-wrap:wrap"></div>
+      <input id="f-search" type="search" placeholder="Filter ID, category, target..." />
+      <button id="f-reset" class="text-btn" type="button" style="display:none">Reset filters</button>
     </div>
   </div>
   <div class="tbl-wrap">
     <table id="findings-table">
       <thead>
         <tr>
-          <th>ID</th>
-          <th>Severity</th>
-          <th>Type</th>
-          <th>Baseline (Left)</th>
-          <th>Candidate (Right)</th>
-          <th class="num">Impact</th>
-          <th>Key Diffs</th>
-          <th>Links</th>
+          <th style="width:28px"></th>
+          <th class="sortable" data-fsort="id">ID</th>
+          <th class="sortable" data-fsort="severity">Severity</th>
+          <th class="sortable" data-fsort="category">Category</th>
+          <th class="sortable" data-fsort="target">Target</th>
+          <th>Metric</th>
+          <th class="num">Baseline (A)</th>
+          <th class="num">Candidate (B)</th>
+          <th class="num">&Delta;%</th>
+          <th class="sortable num" data-fsort="impact">Impact</th>
+          <th style="width:94px">Impact Bar</th>
+          <th>Causal Chain</th>
         </tr>
       </thead>
       <tbody></tbody>
     </table>
+    <div id="f-foot" class="tbl-foot" style="display:none"></div>
   </div>
 
-  <div class="sec-head">
-    <h2>Aligned Stages (<span id="s-shown">0</span> / <span id="s-total">0</span>)</h2>
-    <div class="controls">
-      <label class="toggle"><input id="changed-only" type="checkbox" checked /> Changed stages only (top diff)</label>
-      <label class="toggle"><input id="cp-only" type="checkbox" /> Critical path only</label>
-      <input id="stage-filter" type="search" placeholder="Filter stage ID or name..." />
+  <div id="sec-stages" class="sec-head">
+    <h2>Stages <span id="s-count-pill" class="cnt-pill">0</span></h2>
+    <div class="filter-bar">
+      <div class="seg" id="s-mode-seg">
+        <button type="button" data-smode="changed" class="active">Changed</button>
+        <button type="button" data-smode="all">All</button>
+        <button type="button" data-smode="cp">Critical Path</button>
+        <button type="button" data-smode="unmatched">New / Removed</button>
+      </div>
+      <input id="s-search" type="search" placeholder="Filter stage ID or name..." />
     </div>
   </div>
   <div class="tbl-wrap">
     <table id="stage-table">
-      <thead>
-        <tr>
-          <th class="sortable" data-col="id">Stage A &rarr; B</th>
-          <th class="sortable" data-col="name">Stage Name</th>
-          <th class="sortable" data-col="cp">CP</th>
-          <th class="sortable num" data-col="wall_before">Wall A</th>
-          <th class="sortable num" data-col="wall_after">Wall B</th>
-          <th class="sortable num" data-col="wall_delta">&Delta; Wall</th>
-          <th class="sortable num" data-col="skew">Skew (max/p50)</th>
-          <th class="sortable num" data-col="spill">Disk Spill</th>
-          <th class="sortable num" data-col="fail">Fail</th>
-        </tr>
-      </thead>
+      <thead><tr id="stage-thead-row"></tr></thead>
       <tbody></tbody>
     </table>
+    <div id="s-foot" class="tbl-foot"></div>
   </div>
 
-  <details class="fold" id="plan-fold" open>
-    <summary>SQL Physical Plan &amp; Native Accelerator Diffs (<span id="p-count">0</span>) <span style="color:var(--muted);font-size:12px">click to toggle</span></summary>
+  <details class="fold" id="sec-plans">
+    <summary>
+      <span>SQL Physical Plan &amp; Native Accelerator Diffs</span>
+      <span id="p-count-pill" class="cnt-pill">0</span>
+      <span id="p-hint" class="fold-hint"></span>
+    </summary>
     <div class="fold-body"><div class="tbl-wrap" id="plan-wrap"></div></div>
   </details>
 
-  <details class="fold" id="cfg-fold">
-    <summary>Spark Config Diffs (<span id="c-count">0</span>) <span style="color:var(--muted);font-size:12px">click to toggle</span></summary>
+  <details class="fold" id="sec-config">
+    <summary>
+      <span>Spark Config Diffs</span>
+      <span id="c-count-pill" class="cnt-pill">0</span>
+      <span id="c-hint" class="fold-hint"></span>
+    </summary>
     <div class="fold-body">
-      <div class="controls" style="margin-bottom:10px">
-        <label class="toggle"><input id="perf-only" type="checkbox" checked /> Performance-relevant only</label>
-        <input id="cfg-filter" type="search" placeholder="Filter config keys..." />
+      <div class="filter-bar" style="margin-bottom:10px">
+        <div class="seg" id="c-mode-seg">
+          <button type="button" data-cmode="perf" class="active">Perf-Relevant</button>
+          <button type="button" data-cmode="all">All Diffs</button>
+        </div>
+        <input id="c-search" type="search" placeholder="Filter config key..." />
       </div>
       <div class="tbl-wrap" id="cfg-wrap"></div>
     </div>
   </details>
+
+  <footer>Generated by spark-diff &middot; Self-contained offline report &middot; All data local, zero network requests.</footer>
 </div>
+<div id="toast" class="toast"></div>
 
 <script id="report-data" type="application/json">__DIFF_REPORT_JSON__</script>
 <script>
 const R = JSON.parse(document.getElementById("report-data").textContent);
+
+// Formatters & Safe Escaping
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmtDur = ms => {
-  if (ms == null || !isFinite(ms)) return "-";
-  const a = Math.abs(ms), s = ms < 0 ? "-" : "";
+  if (ms == null || !isFinite(ms)) return "—";
+  const a = Math.abs(ms), s = ms < 0 ? "−" : "";
   if (a < 1000) return `${s}${a.toFixed(0)}ms`;
   if (a < 60000) return `${s}${(a/1000).toFixed(2)}s`;
   const sec = Math.round(a/1000), m = Math.floor(sec/60);
   if (sec < 3600) return `${s}${m}m ${sec%60}s`;
   return `${s}${Math.floor(sec/3600)}h ${Math.floor((sec%3600)/60)}m`;
 };
+const fmtSignedDur = ms => ms == null ? "—" : `${ms > 0 ? "+" : ""}${fmtDur(ms)}`;
 const fmtBytes = b => {
-  if (b == null || !isFinite(b)) return "-";
+  if (b == null || !isFinite(b)) return "—";
   const u = ["B","KiB","MiB","GiB","TiB"]; let v = Math.abs(b), i = 0;
   while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-  return `${b < 0 ? "-" : ""}${i === 0 ? v.toFixed(0) : v.toFixed(2)} ${u[i]}`;
+  return `${b < 0 ? "−" : ""}${i === 0 ? v.toFixed(0) : v.toFixed(2)} ${u[i]}`;
 };
-const fmtPct = r => r == null ? "n/a" : `${r >= 0 ? "+" : ""}${(r*100).toFixed(1)}%`;
-const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtSignedBytes = b => b == null ? "—" : `${b > 0 ? "+" : ""}${fmtBytes(b)}`;
+const humanCat = c => String(c || "").replace(/_/g, " ");
 
-// 1. Topbar
-const vb = document.getElementById("verdict-badge");
-vb.textContent = R.summary.verdict;
-vb.className = "badge b-" + R.summary.verdict;
-if (R.summary.cross_engine) {
-  document.getElementById("cross-badge").innerHTML = `<span class="badge b-info">Cross-Engine</span>`;
+function deltaPill(rel, before, after, lowerIsBetter = true, neutral = false) {
+  if (before === 0 && after > 0) return `<span class="dp ${neutral ? "neutral" : (lowerIsBetter ? "worse" : "better")}">NEW</span>`;
+  if (before > 0 && after === 0) return `<span class="dp ${neutral ? "neutral" : (lowerIsBetter ? "better" : "worse")}">−100%</span>`;
+  if (rel == null || !isFinite(rel)) return `<span class="dp neutral">≈ 0%</span>`;
+  if (Math.abs(rel) < 0.01) return `<span class="dp neutral">≈ ${(rel*100).toFixed(1)}%</span>`;
+  const up = rel > 0;
+  const cls = neutral ? "neutral" : ((up === lowerIsBetter) ? "worse" : "better");
+  const arrow = up ? "▲" : "▼";
+  const pct = Math.abs(rel) >= 10 ? `×${(after / Math.max(before, 1e-9)).toFixed(1)}` : `${up ? "+" : ""}${(rel*100).toFixed(1)}%`;
+  return `<span class="dp ${cls}">${arrow} ${pct}</span>`;
 }
-document.getElementById("run-pills").innerHTML =
-  `<span class="pill"><span class="dot dot-base"></span><b>A:</b> ${esc(R.baseline.app_name)} (${esc(R.baseline.engine)})</span>` +
-  `<span>&rarr;</span>` +
-  `<span class="pill"><span class="dot dot-cand"></span><b>B:</b> ${esc(R.candidate.app_name)} (${esc(R.candidate.engine)})</span>`;
-
-// 2. KPI Cards with mini A vs B visual bars
-const s = R.summary;
-const cost = s.total_executor_run_time;
-const kpiSpec = [
-  { title: "Wall Time", a: s.wall_time.before, b: s.wall_time.after, fmt: fmtDur, delta: fmtPct(s.wall_time.rel_delta), sub: `Vol-Norm: ${fmtPct(s.volume_normalized_wall_rel)}`, reg: s.wall_time.abs_delta > 0 },
-  { title: "Core-Time Cost", a: cost ? cost.before : 0, b: cost ? cost.after : 0, fmt: fmtDur, delta: cost ? fmtPct(cost.rel_delta) : "n/a", sub: `Norm-Cost: ${fmtPct(s.volume_normalized_cost_rel)}`, reg: cost && cost.abs_delta > 0 },
-  { title: "Disk Spill", a: s.total_disk_spill.before, b: s.total_disk_spill.after, fmt: fmtBytes, delta: `${s.total_disk_spill.abs_delta >= 0 ? "+" : ""}${fmtBytes(s.total_disk_spill.abs_delta)}`, sub: `GC: ${fmtDur(s.total_gc_time.before)} → ${fmtDur(s.total_gc_time.after)}`, reg: s.total_disk_spill.abs_delta > 0 },
-  { title: "Shuffle Write", a: s.total_shuffle_write.before, b: s.total_shuffle_write.after, fmt: fmtBytes, delta: fmtPct(s.total_shuffle_write.rel_delta), sub: `Stages: ${s.matched_stages} matched · +${s.only_candidate_stages} new`, reg: s.total_shuffle_write.abs_delta > 0 },
-];
-document.getElementById("kpi-grid").innerHTML = kpiSpec.map(k => {
-  const mx = Math.max(k.a || 0, k.b || 0, 1);
-  const wa = Math.max(2, Math.round(((k.a || 0) / mx) * 100));
-  const wb = Math.max(2, Math.round(((k.b || 0) / mx) * 100));
-  return `<div class="kpi">
-    <div class="kpi-title"><span>${esc(k.title)}</span><span class="${k.reg ? "pos" : "neg"}">${esc(k.delta)}</span></div>
-    <div class="kpi-val">${esc(k.fmt(k.b))}</div>
-    <div class="kpi-sub">Baseline: ${esc(k.fmt(k.a))} &middot; ${esc(k.sub)}</div>
-    <div class="mini-bars">
-      <div class="mbar-row"><span style="width:12px">A</span><div class="mbar-track"><div class="mbar-fill" style="width:${wa}%;background:var(--base)"></div></div></div>
-      <div class="mbar-row"><span style="width:12px">B</span><div class="mbar-track"><div class="mbar-fill" style="width:${wb}%;background:var(--cand)"></div></div></div>
-    </div>
-  </div>`;
-}).join("");
-
-// 3. Visual Chart 1: Top 8 Changed Stages Grouped Bar Chart (including NewStage findings)
-const barItems = R.stage_diffs
-  .filter(st => Math.abs(st.wall_time_delta.abs_delta) >= 200)
-  .map(st => ({
-    label: `S${st.baseline_stage_id}→S${st.candidate_stage_id}`,
-    a: st.wall_time_delta.before,
-    b: st.wall_time_delta.after,
-    delta: st.wall_time_delta.abs_delta,
-  }));
-R.findings.filter(f => f.category === "new_stage").forEach(f => {
-  const m = f.summary.match(/Stage (\d+)/);
-  barItems.push({ label: `NEW S${m ? m[1] : "?"}`, a: 0, b: Math.max(0, f.impact_ms || 0), delta: f.impact_ms || 0 });
-});
-barItems.sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta));
-const topBars = barItems.slice(0, 8);
-const maxBar = Math.max(...topBars.flatMap(x => [x.a, x.b]), 1);
-document.getElementById("stage-bar-chart").innerHTML = topBars.length
-  ? topBars.map(x => `<div class="bc-item">
-      <div class="bc-label" title="${esc(x.label)}">${esc(x.label)}</div>
-      <div class="bc-bars">
-        <div class="bc-bar" style="width:${Math.max(1, (x.a/maxBar)*100).toFixed(1)}%;background:var(--base)" title="Baseline: ${fmtDur(x.a)}"></div>
-        <div class="bc-bar" style="width:${Math.max(1, (x.b/maxBar)*100).toFixed(1)}%;background:var(--cand)" title="Candidate: ${fmtDur(x.b)}"></div>
-      </div>
-      <div class="bc-delta ${x.delta > 0 ? "pos" : "neg"}">${x.delta > 0 ? "+" : ""}${fmtDur(x.delta)}</div>
-    </div>`).join("")
-  : `<div class="empty">No significant stage wall-time changes.</div>`;
-
-// 4. Visual Chart 2: Pure SVG Donut Chart — Finding Category Breakdown (or Candidate Stage Time Share)
-const catColors = {
-  stage_regression: "#ef4444", new_stage: "#f97316", plan_regression: "#a78bfa",
-  native_fallback: "#ec4899", skew: "#eab308", spill: "#f59e0b", gc_pressure: "#22d3ee",
-  straggler_node: "#fb7185", cost_regression: "#f43f5e", config_change: "#60a5fa",
-  executor_loss: "#dc2626", task_failures: "#b91c1c"
-};
-const slicesMap = new Map();
-R.findings.forEach(f => {
-  const w = Math.max(1, Math.abs(f.impact_ms || 1000));
-  slicesMap.set(f.category, (slicesMap.get(f.category) || 0) + w);
-});
-const slices = [...slicesMap.entries()].map(([k, v]) => ({ label: k.replace(/_/g, " "), key: k, val: v, color: catColors[k] || "#94a3b8" }));
-const totalSlice = slices.reduce((acc, x) => acc + x.val, 0);
-const donutEl = document.getElementById("donut-panel");
-if (!slices.length) {
-  donutEl.innerHTML = `<div class="empty">No regression categories to chart.</div>`;
-} else {
-  const radius = 58, circ = 2 * Math.PI * radius;
-  let offset = 0;
-  const arcs = slices.map(sl => {
-    const frac = sl.val / totalSlice;
-    const len = frac * circ;
-    const seg = `<circle cx="76" cy="76" r="${radius}" fill="none" stroke="${sl.color}" stroke-width="20" stroke-dasharray="${len.toFixed(2)} ${(circ - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" />`;
-    offset += len;
-    return seg;
-  }).join("");
-  donutEl.innerHTML = `
-    <svg width="152" height="152" viewBox="0 0 152 152" style="transform:rotate(-90deg)">
-      <circle cx="76" cy="76" r="${radius}" fill="none" stroke="var(--surface2)" stroke-width="20" />
-      ${arcs}
-    </svg>
-    <div class="donut-legend">
-      ${slices.map(sl => `<div class="dl-row">
-        <span class="dl-left"><span class="dot" style="background:${sl.color}"></span>${esc(sl.label)}</span>
-        <span class="dl-val">${((sl.val / totalSlice) * 100).toFixed(0)}%</span>
-      </div>`).join("")}
-    </div>`;
+function divBar(val, maxAbs, sm = false) {
+  if (!val || !maxAbs) return `<span class="dbar${sm ? " sm" : ""}"></span>`;
+  const pct = Math.min(50, (Math.abs(val) / maxAbs) * 50);
+  return `<span class="dbar${sm ? " sm" : ""}"><i class="${val > 0 ? "right" : "left"}" style="width:${pct.toFixed(1)}%"></i></span>`;
+}
+function progressRing(pct, color = "var(--warn)") {
+  const c = Math.max(0, Math.min(100, pct || 0));
+  return `<svg class="ring-svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5" fill="none" stroke="var(--s3)" stroke-width="2.6"/><circle cx="10" cy="10" r="7.5" fill="none" stroke="${color}" stroke-width="2.6" pathLength="100" stroke-dasharray="${c.toFixed(1)} 100"/></svg>`;
+}
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
 }
 
-// 5. Findings as a structured Side-by-Side Table (Left = Baseline, Right = Candidate)
-function parseLeftRight(f) {
-  let m = f.summary.match(/Stage (\d+) -> (\d+)/);
-  if (m) return { left: `Stage ${m[1]}`, right: `Stage ${m[2]}` };
-  m = f.summary.match(/New unmatched Stage (\d+)/);
-  if (m) return { left: "— (absent)", right: `Stage ${m[1]} (new)` };
-  m = f.summary.match(/SQL #(\d+) -> #(\d+)/);
-  if (m) return { left: `SQL #${m[1]}`, right: `SQL #${m[2]}` };
-  if (f.dimension === "config") return { left: "Baseline Conf", right: "Candidate Conf" };
-  return { left: R.baseline.app_id, right: R.candidate.app_id };
-}
-function renderFindings() {
-  const q = document.getElementById("finding-filter").value.toLowerCase();
-  const list = R.findings.filter(f => !q || f.summary.toLowerCase().includes(q) || f.category.includes(q) || (f.details || []).some(d => d.toLowerCase().includes(q)));
-  document.getElementById("f-count").textContent = list.length;
-  const tb = document.querySelector("#findings-table tbody");
-  tb.innerHTML = list.length ? list.map(f => {
-    const lr = parseLeftRight(f);
-    const chips = (f.details || []).map(d => `<span class="diff-chip">${esc(d)}</span>`).join("");
-    const links = (f.linked_to || []).map(id => `<span class="link-pill" onclick="jumpFinding('${esc(id)}')">${esc(id)}</span>`).join("");
-    return `<tr class="f-row" id="finding-${esc(f.id)}">
-      <td class="mono" style="color:var(--base);font-weight:700">${esc(f.id)}</td>
-      <td><span class="badge b-${esc(f.severity)}">${esc(f.severity)}</span></td>
-      <td class="mono">${esc(f.category)}</td>
-      <td class="mono">${esc(lr.left)}</td>
-      <td class="mono">${esc(lr.right)}</td>
-      <td class="num ${f.impact_ms > 0 ? "pos" : f.impact_ms < 0 ? "neg" : ""}">${f.impact_ms != null ? `${f.impact_ms > 0 ? "+" : ""}${fmtDur(f.impact_ms)}` : "—"}</td>
-      <td>${chips || esc(f.summary)}</td>
-      <td>${links || "—"}</td>
-    </tr>`;
-  }).join("") : `<tr><td colspan="8" class="empty">No matching findings.</td></tr>`;
-}
-window.jumpFinding = id => {
-  document.querySelectorAll("tr.f-row.highlight").forEach(e => e.classList.remove("highlight"));
-  const el = document.getElementById("finding-" + id);
-  if (el) { el.classList.add("highlight"); el.scrollIntoView({ behavior: "smooth", block: "center" }); }
-};
-document.getElementById("finding-filter").addEventListener("input", renderFindings);
-renderFindings();
-
-// 6. Aligned Stages Table — Defaults to CHANGED stages only (hides identical stages!)
-const stageRows = R.stage_diffs.map(st => {
+// Build unified stage dataset (matched + unmatched new/removed)
+const matchedByPair = new Map();
+const allStages = R.stage_diffs.map(st => {
   const dur = (st.metrics || []).find(m => m.metric === "task_duration_ms");
   const sp = (st.metrics || []).find(m => m.metric === "disk_spill_bytes");
-  const changed = st.wall_time_delta.significant || (st.metrics && st.metrics.length > 0) || st.failed_tasks_after !== st.failed_tasks_before;
+  const sh = (st.metrics || []).find(m => m.metric === "shuffle_write_bytes");
+  const gc = (st.metrics || []).find(m => m.metric === "jvm_gc_time_ms");
+  const sigMetrics = (st.metrics || []).some(m => m.significant);
+  const changed = st.wall_time_delta.significant || sigMetrics || st.failed_tasks_after !== st.failed_tasks_before;
+  const row = {
+    key: `m-${st.baseline_stage_id}-${st.candidate_stage_id}`,
+    status: "matched",
+    baseId: st.baseline_stage_id, candId: st.candidate_stage_id,
+    label: `S${st.baseline_stage_id}→${st.candidate_stage_id}`,
+    name: st.name || "(unnamed)",
+    cp: !!st.on_critical_path,
+    cpPct: st.critical_path_share_pct ?? (st.on_critical_path ? 0 : -1),
+    wallA: st.wall_time_delta.before, wallB: st.wall_time_delta.after,
+    wallDelta: st.wall_time_delta.abs_delta, wallRel: st.wall_time_delta.rel_delta,
+    skewA: dur ? dur.skew_before : null, skewB: dur ? dur.skew_after : null,
+    spillA: sp ? sp.sum.before : 0, spillB: sp ? sp.sum.after : 0, spillDelta: sp ? sp.sum.abs_delta : 0,
+    shuffleDelta: sh ? sh.sum.abs_delta : 0,
+    gcA: gc ? gc.sum.before : 0, gcB: gc ? gc.sum.after : 0,
+    failA: st.failed_tasks_before, failB: st.failed_tasks_after, failDelta: st.failed_tasks_after - st.failed_tasks_before,
+    changed, confidence: st.match_confidence, basis: st.match_basis, metrics: st.metrics || []
+  };
+  matchedByPair.set(`${st.baseline_stage_id}->${st.candidate_stage_id}`, row);
+  return row;
+});
+
+const unmatchedByCand = new Map();
+(R.unmatched_stages || []).forEach(u => {
+  const isNew = u.side === "candidate";
+  const row = {
+    key: `u-${u.side}-${u.stage_id}`,
+    status: isNew ? "new" : "removed",
+    baseId: isNew ? null : u.stage_id, candId: isNew ? u.stage_id : null,
+    label: isNew ? `NEW S${u.stage_id}` : `GONE S${u.stage_id}`,
+    name: u.name || "(unnamed)",
+    cp: !!u.on_critical_path, cpPct: u.on_critical_path ? 0 : -1,
+    wallA: isNew ? 0 : u.wall_time_ms, wallB: isNew ? u.wall_time_ms : 0,
+    wallDelta: isNew ? u.wall_time_ms : -u.wall_time_ms,
+    wallRel: isNew ? null : -1,
+    skewA: isNew ? null : u.skew, skewB: isNew ? u.skew : null,
+    spillA: isNew ? 0 : u.disk_spill_bytes, spillB: isNew ? u.disk_spill_bytes : 0,
+    spillDelta: isNew ? u.disk_spill_bytes : -u.disk_spill_bytes,
+    shuffleDelta: isNew ? u.shuffle_write_bytes : -u.shuffle_write_bytes,
+    gcA: isNew ? 0 : u.gc_time_ms, gcB: isNew ? u.gc_time_ms : 0,
+    failA: isNew ? 0 : u.failed_tasks, failB: isNew ? u.failed_tasks : 0,
+    failDelta: isNew ? u.failed_tasks : -u.failed_tasks,
+    changed: true, confidence: 1, basis: isNew ? "only_candidate" : "only_baseline",
+    metrics: [], numTasks: u.num_tasks
+  };
+  if (isNew) unmatchedByCand.set(u.stage_id, row);
+  allStages.push(row);
+});
+
+// Enrich findings by joining with structured stage/SQL/config diffs
+const sevRank = { critical: 4, high: 3, warn: 2, info: 1 };
+const catColors = {
+  stage_regression: "#f0616d", new_stage: "#f97316", plan_regression: "#a78bfa",
+  native_fallback: "#ec4899", skew: "#f5b841", spill: "#f59e0b", gc_pressure: "#38bdf8",
+  straggler_node: "#fb7185", cost_regression: "#ef4444", config_change: "#60a5fa",
+  executor_loss: "#dc2626", task_failures: "#b91c1c"
+};
+const sqlByPair = new Map((R.sql_plan_diffs || []).map(p => [`${p.baseline_exec_id}->${p.candidate_exec_id}`, p]));
+
+const enrichedFindings = (R.findings || []).map(f => {
+  let target = R.candidate.app_name, jumpKind = null, jumpKey = null;
+  let metric = "impact", valA = "—", valB = "—", rel = null, numA = null, numB = null, lowerIsBetter = true;
+  let stageRef = null;
+
+  let m = f.summary.match(/Stage (\d+) -> (\d+)/);
+  if (m) {
+    const st = matchedByPair.get(`${m[1]}->${m[2]}`);
+    target = `Stage ${m[1]} → ${m[2]}`;
+    if (st) {
+      stageRef = st; jumpKind = "stage"; jumpKey = st.key;
+      if (f.category === "gc_pressure" && (st.gcA > 0 || st.gcB > 0)) {
+        metric = "jvm_gc_time"; valA = fmtDur(st.gcA); valB = fmtDur(st.gcB);
+        numA = st.gcA; numB = st.gcB; rel = st.gcA > 0 ? (st.gcB - st.gcA) / st.gcA : null;
+      } else if (f.category === "spill" && (st.spillA > 0 || st.spillB > 0)) {
+        metric = "disk_spill"; valA = fmtBytes(st.spillA); valB = fmtBytes(st.spillB);
+        numA = st.spillA; numB = st.spillB; rel = st.spillA > 0 ? (st.spillB - st.spillA) / st.spillA : null;
+      } else if (f.category === "skew" && st.skewB != null) {
+        metric = "task_skew"; valA = `${(st.skewA ?? 1).toFixed(1)}x`; valB = `${st.skewB.toFixed(1)}x`;
+        numA = st.skewA ?? 1; numB = st.skewB; rel = (st.skewB - numA) / Math.max(numA, 0.1);
+      } else {
+        metric = "wall_time"; valA = fmtDur(st.wallA); valB = fmtDur(st.wallB);
+        numA = st.wallA; numB = st.wallB; rel = st.wallRel;
+      }
+    }
+  } else if ((m = f.summary.match(/New unmatched Stage (\d+)/))) {
+    const sid = Number(m[1]);
+    const st = unmatchedByCand.get(sid);
+    target = `NEW Stage ${sid}`;
+    metric = "wall_time"; valA = "0ms"; numA = 0;
+    if (st) {
+      stageRef = st; jumpKind = "stage"; jumpKey = st.key;
+      valB = fmtDur(st.wallB); numB = st.wallB;
+    } else {
+      valB = fmtDur(f.impact_ms); numB = f.impact_ms || 0;
+    }
+  } else if ((m = f.summary.match(/SQL #(\d+) -> #(\d+)/))) {
+    const p = sqlByPair.get(`${m[1]}->${m[2]}`);
+    target = `SQL #${m[1]} → #${m[2]}`; jumpKind = "plan"; jumpKey = "sec-plans";
+    if (p) {
+      if (f.category === "native_fallback") {
+        metric = "fallbacks"; valA = String(p.fallback_nodes_before); valB = String(p.fallback_nodes_after);
+        numA = p.fallback_nodes_before; numB = p.fallback_nodes_after;
+        rel = numA > 0 ? (numB - numA) / numA : null;
+      } else {
+        metric = "exchanges"; valA = fmtDur(p.duration_delta.before); valB = fmtDur(p.duration_delta.after);
+        numA = null; numB = null;
+        rel = p.exchange_delta;
+      }
+    }
+  } else if (f.dimension === "config") {
+    const perfCfgs = (R.config_diffs || []).filter(c => c.performance_relevant);
+    target = perfCfgs.length === 1 ? perfCfgs[0].key : `${R.summary.perf_config_changes} perf config(s)`;
+    jumpKind = "config"; jumpKey = "sec-config";
+    metric = "spark.conf";
+    valA = perfCfgs.length === 1 ? (perfCfgs[0].before ?? "unset") : `${R.summary.perf_config_changes} keys`;
+    valB = perfCfgs.length === 1 ? (perfCfgs[0].after ?? "unset") : "changed";
+  } else if (f.category === "cost_regression" && R.summary.total_executor_run_time) {
+    const c = R.summary.total_executor_run_time;
+    target = "Application"; metric = "core_time";
+    valA = fmtDur(c.before); valB = fmtDur(c.after); numA = c.before; numB = c.after; rel = c.rel_delta;
+  }
+
   return {
-    id: st.candidate_stage_id, idLabel: `${st.baseline_stage_id} → ${st.candidate_stage_id}`,
-    name: st.name, cp: st.on_critical_path ? 1 : 0, cpPct: st.critical_path_share_pct, changed,
-    wall_before: st.wall_time_delta.before, wall_after: st.wall_time_delta.after,
-    wall_delta: st.wall_time_delta.abs_delta, skew: dur ? dur.skew_after : 1.0,
-    skewLabel: dur ? `${dur.skew_before.toFixed(1)}x → ${dur.skew_after.toFixed(1)}x` : "-",
-    spill: sp ? sp.sum.after : 0, spillLabel: sp ? `${fmtBytes(sp.sum.before)} → ${fmtBytes(sp.sum.after)}` : "-",
-    fail: st.failed_tasks_after - st.failed_tasks_before, failLabel: `${st.failed_tasks_before} → ${st.failed_tasks_after}`,
+    ...f, target, jumpKind, jumpKey, metric, valA, valB, numA, numB, rel, lowerIsBetter, stageRef,
+    sevNum: sevRank[f.severity] || 0,
+    isReg: f.impact_ms != null ? f.impact_ms > 0 : (f.severity === "critical" || f.severity === "high")
   };
 });
-document.getElementById("s-total").textContent = stageRows.length;
-let sortCol = "wall_delta", sortAsc = false;
+
+// Unified UI State
+const state = {
+  stageChartSort: "reg", // reg | abs | imp | pct | wall
+  stageChartView: "div", // div | ab
+  catView: "div",        // div | donut
+  catFilter: null,
+  fDir: "all",           // all | reg | imp
+  fSevs: new Set(),
+  fSearch: "",
+  fSortCol: "severity",
+  fSortAsc: false,
+  fExpanded: new Set(),
+  sMode: "changed",      // changed | all | cp | unmatched
+  sSearch: "",
+  sSortCol: "wallDelta",
+  sSortAsc: false,
+  sExpanded: new Set(),
+  sShowAllCols: false,
+  cMode: "perf",
+  cSearch: ""
+};
+
+// 1. Topbar & Theme
+const tv = document.getElementById("top-verdict");
+tv.textContent = R.summary.verdict.replace(/_/g, " ");
+tv.className = "badge b-" + R.summary.verdict;
+if (R.summary.cross_engine) {
+  document.getElementById("top-cross").innerHTML = `<span class="badge b-info">Cross-Engine</span>`;
+}
+document.getElementById("run-strip").innerHTML =
+  `<span class="run-pill" title="App ID: ${esc(R.baseline.app_id)}"><span class="dot dot-a"></span><b>A:</b> ${esc(R.baseline.app_name)} <span class="muted">(${esc(R.baseline.engine)} &middot; ${fmtDur(R.baseline.wall_time_ms)})</span></span>` +
+  `<span>&rarr;</span>` +
+  `<span class="run-pill" title="App ID: ${esc(R.candidate.app_id)}"><span class="dot dot-b"></span><b>B:</b> ${esc(R.candidate.app_name)} <span class="muted">(${esc(R.candidate.engine)} &middot; ${fmtDur(R.candidate.wall_time_ms)})</span></span>`;
+
+document.getElementById("theme-toggle").addEventListener("click", () => {
+  const cur = document.documentElement.getAttribute("data-theme");
+  const isLight = cur ? cur === "light" : window.matchMedia("(prefers-color-scheme: light)").matches;
+  document.documentElement.setAttribute("data-theme", isLight ? "dark" : "light");
+});
+
+// 2. Executive Verdict Hero Band + Speed x Efficiency Quadrant
+(function renderHero() {
+  const s = R.summary;
+  const cost = s.total_executor_run_time;
+  const wRel = s.wall_time.rel_delta || 0;
+  const cRel = cost?.rel_delta || 0;
+  let headline = "Execution Summary";
+  if (s.verdict === "regression" && wRel < -0.02 && (cRel > 0.02 || s.total_disk_spill.abs_delta > 0)) {
+    headline = "Faster Wall Time, but Costlier / Regressed Execution";
+  } else if (s.verdict === "regression") {
+    headline = "Performance Regression Detected";
+  } else if (s.verdict === "improved") {
+    headline = "Performance Improved Across Key Metrics";
+  } else if (s.verdict === "volume_growth") {
+    headline = "Slower Wall Time Explained by Input Volume Growth";
+  } else {
+    headline = "No Significant Performance Change";
+  }
+
+  const reasons = [];
+  if (Math.abs(wRel) >= 0.01) reasons.push(`Wall time ${wRel > 0 ? "▲ +" : "▼ "}${Math.abs(wRel*100).toFixed(1)}% (${fmtDur(s.wall_time.before)} → ${fmtDur(s.wall_time.after)})`);
+  if (cost && Math.abs(cRel) >= 0.01) reasons.push(`Core-time ${cRel > 0 ? "▲ +" : "▼ "}${Math.abs(cRel*100).toFixed(1)}%`);
+  if (s.total_shuffle_write.significant) reasons.push(`Shuffle write ${s.total_shuffle_write.rel_delta != null ? `${s.total_shuffle_write.rel_delta > 0 ? "▲ +" : "▼ "}${Math.abs(s.total_shuffle_write.rel_delta*100).toFixed(0)}%` : fmtSignedBytes(s.total_shuffle_write.abs_delta)}`);
+  if (s.total_disk_spill.abs_delta > 0) reasons.push(`Disk spill +${fmtBytes(s.total_disk_spill.abs_delta)}`);
+  const exchAdded = (R.sql_plan_diffs || []).reduce((acc, p) => acc + Math.max(0, p.exchange_delta), 0);
+  if (exchAdded > 0) reasons.push(`Plan added +${exchAdded} shuffle exchange(s)`);
+  if (s.only_candidate_stages > 0) reasons.push(`+${s.only_candidate_stages} new stage(s)`);
+  if (s.only_baseline_stages > 0) reasons.push(`−${s.only_baseline_stages} removed stage(s)`);
+
+  const topDrivers = [...enrichedFindings]
+    .filter(f => f.severity === "critical" || f.severity === "high")
+    .sort((a, b) => (b.sevNum - a.sevNum) || (Math.abs(b.impact_ms || 0) - Math.abs(a.impact_ms || 0)))
+    .slice(0, 4);
+
+  // Speed x Efficiency Quadrant (x = wall rel, y = cost rel, clamped to [-0.5, 0.5])
+  const clamp = v => Math.max(-0.5, Math.min(0.5, v));
+  const px = 64 + (clamp(wRel) / 0.5) * 46;
+  const py = 46 - (clamp(cRel) / 0.5) * 30;
+  const dotCol = s.verdict === "improved" ? "var(--better)" : s.verdict === "regression" ? "var(--worse)" : "var(--B)";
+
+  document.getElementById("hero-band").innerHTML = `
+    <div class="hero v-${esc(s.verdict)}">
+      <div>
+        <div class="hero-top">
+          <span class="badge b-${esc(s.verdict)}">${esc(s.verdict.replace(/_/g, " "))}</span>
+          <span class="hero-title">${esc(headline)}</span>
+        </div>
+        <p class="hero-desc">${esc(reasons.join(" · ") || "Baseline and candidate runs performed within noise thresholds.")}</p>
+        <div class="driver-row">
+          ${topDrivers.map(f => `<button type="button" class="driver-chip" data-jump-finding="${esc(f.id)}">
+            <span class="badge b-${esc(f.severity)}" style="padding:0 5px;font-size:10px">${esc(f.id)}</span>
+            <span>${esc(humanCat(f.category))}</span>
+            <span class="muted">${esc(f.target)}</span>
+            ${f.impact_ms != null ? `<strong class="${f.impact_ms > 0 ? "worse" : "better"}">${fmtSignedDur(f.impact_ms)}</strong>` : ""}
+          </button>`).join("")}
+        </div>
+      </div>
+      <div class="quad-box" title="X-axis: Wall Time Δ, Y-axis: Core-Time Cost Δ">
+        <svg width="128" height="92" viewBox="0 0 128 92">
+          <rect x="12" y="10" width="52" height="36" fill="var(--warn-bg)" opacity=".45"/>
+          <rect x="64" y="10" width="52" height="36" fill="var(--worse-bg)" opacity=".65"/>
+          <rect x="12" y="46" width="52" height="36" fill="var(--better-bg)" opacity=".65"/>
+          <rect x="64" y="46" width="52" height="36" fill="var(--s3)" opacity=".45"/>
+          <line x1="12" y1="46" x2="116" y2="46" stroke="var(--line)" stroke-width="1"/>
+          <line x1="64" y1="10" x2="64" y2="82" stroke="var(--line)" stroke-width="1"/>
+          <text x="15" y="20" font-size="8" fill="var(--muted)">Faster·Costlier</text>
+          <text x="77" y="20" font-size="8" fill="var(--worse)">Regression</text>
+          <text x="15" y="78" font-size="8" fill="var(--better)">Win</text>
+          <text x="68" y="78" font-size="8" fill="var(--muted)">Slower·Cheaper</text>
+          <circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="5" fill="${dotCol}" stroke="var(--s1)" stroke-width="1.5"/>
+        </svg>
+        <div class="quad-cap">Wall vs Cost Quadrant</div>
+      </div>
+    </div>`;
+})();
+
+// 3. KPI Cards (6 focused cards, true zero bars)
+(function renderKpis() {
+  const s = R.summary;
+  const cost = s.total_executor_run_time;
+  const inp = s.input_bytes;
+  const kpis = [
+    {
+      title: "Wall Time", a: s.wall_time.before, b: s.wall_time.after, rel: s.wall_time.rel_delta,
+      fmt: fmtDur, lower: true, neutral: false,
+      sub: s.volume_normalized_wall_rel != null && Math.abs((inp?.rel_delta || 0)) > 0.03
+        ? `Vol-Norm: ${s.volume_normalized_wall_rel > 0 ? "+" : ""}${(s.volume_normalized_wall_rel*100).toFixed(1)}%`
+        : `Δ ${fmtSignedDur(s.wall_time.abs_delta)}`,
+      driver: s.wall_time.significant && s.wall_time.abs_delta > 0, action: "stages"
+    },
+    {
+      title: "Core-Time Cost", a: cost ? cost.before : null, b: cost ? cost.after : null, rel: cost?.rel_delta,
+      fmt: fmtDur, lower: true, neutral: false,
+      sub: cost ? `Δ ${fmtSignedDur(cost.abs_delta)}` : "Not recorded",
+      driver: cost && cost.significant && cost.abs_delta > 0, action: "findings"
+    },
+    {
+      title: "Input Volume", a: inp.before, b: inp.after, rel: inp.rel_delta,
+      fmt: fmtBytes, lower: true, neutral: true,
+      sub: inp.abs_delta === 0 ? "Identical workload" : `Δ ${fmtSignedBytes(inp.abs_delta)}`,
+      driver: false, action: "stages"
+    },
+    {
+      title: "Shuffle Write", a: s.total_shuffle_write.before, b: s.total_shuffle_write.after, rel: s.total_shuffle_write.rel_delta,
+      fmt: fmtBytes, lower: true, neutral: false,
+      sub: `Δ ${fmtSignedBytes(s.total_shuffle_write.abs_delta)}`,
+      driver: s.total_shuffle_write.significant && s.total_shuffle_write.abs_delta > 0, action: "plans"
+    },
+    {
+      title: "Disk Spill", a: s.total_disk_spill.before, b: s.total_disk_spill.after, rel: s.total_disk_spill.rel_delta,
+      fmt: fmtBytes, lower: true, neutral: false,
+      sub: s.total_disk_spill.before === 0 && s.total_disk_spill.after > 0 ? "0 B in baseline" : `Δ ${fmtSignedBytes(s.total_disk_spill.abs_delta)}`,
+      driver: s.total_disk_spill.abs_delta > 0, action: "spill"
+    },
+    {
+      title: "GC & Reliability", a: s.total_gc_time.before, b: s.total_gc_time.after, rel: s.total_gc_time.rel_delta,
+      fmt: fmtDur, lower: true, neutral: false,
+      sub: `Failures: ${s.total_task_failures_before} → ${s.total_task_failures_after} · Exec Δ ${R.executor_diff.added_delta >= 0 ? "+" : ""}${R.executor_diff.added_delta}`,
+      driver: s.total_task_failures_after > s.total_task_failures_before, action: "gc"
+    }
+  ];
+
+  document.getElementById("kpi-grid").innerHTML = kpis.map(k => {
+    const hasVal = k.a != null && k.b != null;
+    const mx = hasVal ? Math.max(k.a, k.b, 0) : 0;
+    const wa = mx > 0 ? (k.a / mx) * 100 : 0;
+    const wb = mx > 0 ? (k.b / mx) * 100 : 0;
+    const pillHtml = hasVal ? deltaPill(k.rel, k.a, k.b, k.lower, k.neutral) : `<span class="dp neutral">n/a</span>`;
+    return `<div class="kpi${k.driver ? " driver" : ""}" data-kpi-action="${esc(k.action)}">
+      <div class="kpi-h"><span>${esc(k.title)}</span>${pillHtml}</div>
+      <div class="kpi-val">${hasVal ? esc(k.fmt(k.b)) : `<span class="muted">—</span>`}</div>
+      <div class="kpi-sub">${esc(k.sub)}</div>
+      ${hasVal ? `<div class="ab-mini">
+        <div class="ab-row"><span>A</span><div class="ab-track"><div class="ab-fill-a" style="width:${wa.toFixed(1)}%"></div></div><span>${esc(k.fmt(k.a))}</span></div>
+        <div class="ab-row"><span>B</span><div class="ab-track"><div class="ab-fill-b" style="width:${wb.toFixed(1)}%"></div></div><span>${esc(k.fmt(k.b))}</span></div>
+      </div>` : ""}
+    </div>`;
+  }).join("");
+})();
+
+// 4. Chart 1: Top Changed Stages (Sortable + Diverging / A vs B toggle)
+function renderStageChart() {
+  const movers = allStages.filter(st => st.status !== "matched" || Math.abs(st.wallDelta) >= 100);
+  const cmp = {
+    reg: (a, b) => b.wallDelta - a.wallDelta,
+    abs: (a, b) => Math.abs(b.wallDelta) - Math.abs(a.wallDelta),
+    imp: (a, b) => a.wallDelta - b.wallDelta,
+    pct: (a, b) => {
+      const pa = a.wallRel == null ? (a.wallB > 0 ? 999 : 0) : a.wallRel;
+      const pb = b.wallRel == null ? (b.wallB > 0 ? 999 : 0) : b.wallRel;
+      return Math.abs(pb) - Math.abs(pa);
+    },
+    wall: (a, b) => b.wallB - a.wallB
+  }[state.stageChartSort];
+  const sorted = [...movers].sort(cmp);
+  const top = sorted.slice(0, 10);
+  const el = document.getElementById("stage-chart");
+  if (!top.length) {
+    el.innerHTML = `<div class="empty">No significant stage wall-time changes (&ge;100ms).</div>`;
+    return;
+  }
+  const maxAbs = Math.max(...top.map(x => Math.abs(x.wallDelta)), 1);
+  const maxWall = Math.max(...top.flatMap(x => [x.wallA, x.wallB]), 1);
+  document.getElementById("chart-stage-sub").textContent =
+    `Showing top ${top.length} of ${movers.length} movers · click any bar to inspect stage`;
+
+  el.innerHTML = top.map(st => {
+    const tag = st.status === "new" ? `<span class="badge b-new" style="padding:0 5px;font-size:9.5px">NEW</span>`
+      : st.status === "removed" ? `<span class="badge b-gone" style="padding:0 5px;font-size:9.5px">GONE</span>`
+      : st.cp ? `<span class="badge b-warn" style="padding:0 5px;font-size:9.5px">CP</span>` : "";
+    const barHtml = state.stageChartView === "div"
+      ? divBar(st.wallDelta, maxAbs, false)
+      : `<div class="pbar">
+          <div class="pbar-row"><div class="pbar-track"><div class="pbar-a" style="width:${((st.wallA/maxWall)*100).toFixed(1)}%"></div></div><span class="pbar-val">${fmtDur(st.wallA)}</span></div>
+          <div class="pbar-row"><div class="pbar-track"><div class="pbar-b" style="width:${((st.wallB/maxWall)*100).toFixed(1)}%"></div></div><span class="pbar-val">${fmtDur(st.wallB)}</span></div>
+        </div>`;
+    return `<div class="cm-row" data-jump-stage="${esc(st.key)}" title="${esc(st.name)} (A: ${fmtDur(st.wallA)} → B: ${fmtDur(st.wallB)})">
+      <div class="cm-lbl"><span class="cm-id mono">${esc(st.label)}</span>${tag}</div>
+      <div>${barHtml}</div>
+      <div class="cm-right">
+        <span class="${st.wallDelta > 0 ? "worse" : st.wallDelta < 0 ? "better" : "muted"}" style="font-weight:600">${fmtSignedDur(st.wallDelta)}</span>
+        ${deltaPill(st.wallRel, st.wallA, st.wallB, true, false)}
+      </div>
+    </div>`;
+  }).join("");
+}
+
+// 5. Chart 2: Category Impact (Honest Diverging Bars or Regression-Only Donut)
+function renderCatChart() {
+  const map = new Map();
+  enrichedFindings.forEach(f => {
+    const cur = map.get(f.category) || { key: f.category, count: 0, pos: 0, neg: 0, net: 0, hasTime: false };
+    cur.count += 1;
+    if (f.impact_ms != null) {
+      cur.hasTime = true;
+      cur.net += f.impact_ms;
+      if (f.impact_ms > 0) cur.pos += f.impact_ms;
+      else cur.neg += f.impact_ms;
+    }
+    map.set(f.category, cur);
+  });
+  const cats = [...map.values()].sort((a, b) => b.net - a.net || b.count - a.count);
+  const el = document.getElementById("cat-chart");
+  if (!cats.length) {
+    el.innerHTML = `<div class="empty">No findings detected.</div>`;
+    return;
+  }
+
+  if (state.catView === "div") {
+    const maxAbs = Math.max(...cats.map(c => Math.abs(c.net)), 1);
+    el.innerHTML = `<div class="chart-list">` + cats.map(c => {
+      const col = catColors[c.key] || "#8b97ad";
+      const active = state.catFilter === c.key;
+      const dim = state.catFilter && !active;
+      const valStr = c.hasTime ? fmtSignedDur(c.net) : `${c.count} item${c.count > 1 ? "s" : ""}`;
+      const cls = !c.hasTime ? "muted" : c.net > 0 ? "worse" : c.net < 0 ? "better" : "muted";
+      return `<div class="cat-row${active ? " active" : ""}${dim ? " dim" : ""}" data-filter-cat="${esc(c.key)}">
+        <div class="cat-name"><span class="dot" style="background:${col}"></span><span>${esc(humanCat(c.key))}</span><span class="cat-cnt">${c.count}</span></div>
+        <div>${c.hasTime ? divBar(c.net, maxAbs, false) : `<span class="faint" style="font-size:11px">no wall-time attribution</span>`}</div>
+        <div class="num ${cls}" style="font-weight:600">${esc(valStr)}</div>
+      </div>`;
+    }).join("") + `</div>`;
+  } else {
+    // Regressions-only honest donut (positive attributed impact only; improvements never mixed in)
+    const regCats = cats.filter(c => c.pos > 0).sort((a, b) => b.pos - a.pos);
+    const total = regCats.reduce((acc, c) => acc + c.pos, 0);
+    if (!total) {
+      el.innerHTML = `<div class="empty">No positive wall-time regressions to chart.</div>`;
+      return;
+    }
+    const r = 56, circ = 2 * Math.PI * r;
+    let off = 0;
+    const arcs = regCats.map(c => {
+      const len = (c.pos / total) * circ;
+      const col = catColors[c.key] || "#8b97ad";
+      const seg = `<circle cx="76" cy="76" r="${r}" fill="none" stroke="${col}" stroke-width="18" stroke-dasharray="${len.toFixed(2)} ${(circ - len).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" />`;
+      off += len;
+      return seg;
+    }).join("");
+    el.innerHTML = `<div class="donut-wrap">
+      <svg width="152" height="152" viewBox="0 0 152 152">
+        <g transform="rotate(-90 76 76)">
+          <circle cx="76" cy="76" r="${r}" fill="none" stroke="var(--s2)" stroke-width="18"/>
+          ${arcs}
+        </g>
+        <text x="76" y="72" text-anchor="middle" font-size="14" font-weight="700" fill="var(--worse)">+${esc(fmtDur(total))}</text>
+        <text x="76" y="88" text-anchor="middle" font-size="10" fill="var(--muted)">regressed</text>
+      </svg>
+      <div class="donut-leg">
+        ${regCats.map(c => `<div class="dl-row${state.catFilter === c.key ? " active" : ""}" data-filter-cat="${esc(c.key)}">
+          <span class="cat-name"><span class="dot" style="background:${catColors[c.key] || "#8b97ad"}"></span>${esc(humanCat(c.key))} (${c.count})</span>
+          <span class="num worse">${((c.pos / total) * 100).toFixed(0)}%</span>
+        </div>`).join("")}
+      </div>
+    </div>`;
+  }
+}
+
+// 6. Task Quantile Strip Builder (for expanded Stage / Finding rows)
+function renderQuantilePanel(metrics) {
+  if (!metrics || !metrics.length) return `<div class="muted" style="font-size:12px">No per-task metric distribution changes recorded.</div>`;
+  const fmtFor = (mid, v) => mid.includes("bytes") || mid.includes("spill") ? fmtBytes(v) : fmtDur(v);
+  return `<div class="detail-grid">` + metrics.slice(0, 6).map(m => {
+    const mx = Math.max(m.max.before, m.max.after, 1);
+    const pos = v => Math.min(100, Math.max(0, (v / mx) * 100)).toFixed(1);
+    const strip = (side, p50, p95, p99, max, col, sum) => `
+      <div class="q-strip">
+        <span class="mono muted">${side === "A" ? esc(m.metric) : ""}</span>
+        <span class="muted">${side}</span>
+        <div class="q-track" title="p50: ${fmtFor(m.metric, p50)} | p95: ${fmtFor(m.metric, p95)} | p99: ${fmtFor(m.metric, p99)} | max: ${fmtFor(m.metric, max)}">
+          <div class="q-whisk" style="left:0;width:${pos(max)}%;background:${col};opacity:.45"></div>
+          <div class="q-dot" style="left:${pos(p50)}%;background:${col}" title="p50: ${fmtFor(m.metric, p50)}"></div>
+          <div class="q-tick" style="left:${pos(p95)}%;background:${col}" title="p95: ${fmtFor(m.metric, p95)}"></div>
+          <div class="q-tick" style="left:${pos(p99)}%;background:var(--worse)" title="p99: ${fmtFor(m.metric, p99)}"></div>
+        </div>
+        <span class="num muted" style="font-size:11px">p50 ${fmtFor(m.metric, p50)} &middot; max ${fmtFor(m.metric, max)}</span>
+      </div>`;
+    return strip("A", m.p50.before, m.p95.before, m.p99.before, m.max.before, "var(--A)", m.sum.before)
+         + strip("B", m.p50.after, m.p95.after, m.p99.after, m.max.after, "var(--B)", m.sum.after);
+  }).join("") + `</div>`;
+}
+
+// 7. Findings Table (Split Columns + Diverging Impact Bar + Expandable Evidence)
+function renderFindingSevChips() {
+  const counts = { critical: 0, high: 0, warn: 0, info: 0 };
+  enrichedFindings.forEach(f => { if (counts[f.severity] != null) counts[f.severity]++; });
+  document.getElementById("f-sev-chips").innerHTML = Object.entries(counts)
+    .filter(([, n]) => n > 0)
+    .map(([sev, n]) => `<button type="button" class="chip-btn${state.fSevs.has(sev) ? " active" : ""}" data-fsev="${sev}">
+      <span class="badge b-${sev}" style="padding:0 5px;font-size:9.5px">${sev}</span> ${n}
+    </button>`).join("");
+}
+
+function renderFindings() {
+  renderFindingSevChips();
+  const q = state.fSearch.toLowerCase();
+  const list = enrichedFindings.filter(f => {
+    if (state.catFilter && f.category !== state.catFilter) return false;
+    if (state.fSevs.size && !state.fSevs.has(f.severity)) return false;
+    if (state.fDir === "reg" && !f.isReg) return false;
+    if (state.fDir === "imp" && (f.impact_ms == null || f.impact_ms >= 0)) return false;
+    if (q && !(f.id.toLowerCase().includes(q) || f.category.includes(q) || f.target.toLowerCase().includes(q) || f.summary.toLowerCase().includes(q))) return false;
+    return true;
+  });
+
+  list.sort((a, b) => {
+    let cmp = 0;
+    if (state.fSortCol === "severity") cmp = (a.sevNum - b.sevNum) || (Math.abs(a.impact_ms || 0) - Math.abs(b.impact_ms || 0));
+    else if (state.fSortCol === "impact") cmp = (a.impact_ms || 0) - (b.impact_ms || 0);
+    else if (state.fSortCol === "id") cmp = a.id.localeCompare(b.id, undefined, { numeric: true });
+    else if (state.fSortCol === "category") cmp = a.category.localeCompare(b.category);
+    else if (state.fSortCol === "target") cmp = a.target.localeCompare(b.target);
+    return state.fSortAsc ? cmp : -cmp;
+  });
+
+  document.getElementById("f-count-pill").textContent = `${list.length} / ${enrichedFindings.length}`;
+  const hasFilter = state.catFilter || state.fSevs.size > 0 || state.fDir !== "all" || !!q;
+  document.getElementById("f-reset").style.display = hasFilter ? "inline" : "none";
+
+  // Update sort indicators
+  document.querySelectorAll("#findings-table th.sortable").forEach(th => {
+    const active = th.dataset.fsort === state.fSortCol;
+    th.classList.toggle("sorted", active);
+    th.setAttribute("aria-sort", active ? (state.fSortAsc ? "ascending" : "descending") : "none");
+    const base = th.dataset.label || th.textContent.replace(/ [▲▼]$/, "");
+    th.dataset.label = base;
+    th.textContent = active ? `${base} ${state.fSortAsc ? "▲" : "▼"}` : base;
+  });
+
+  const maxImp = Math.max(...enrichedFindings.map(f => Math.abs(f.impact_ms || 0)), 1);
+  const tb = document.querySelector("#findings-table tbody");
+  if (!list.length) {
+    tb.innerHTML = `<tr><td colspan="12" class="empty">No findings match the current filters.</td></tr>`;
+    return;
+  }
+
+  tb.innerHTML = list.map(f => {
+    const exp = state.fExpanded.has(f.id);
+    const targetHtml = f.jumpKind === "stage"
+      ? `<button type="button" class="target-btn mono" data-jump-stage="${esc(f.jumpKey)}">${esc(f.target)}</button>`
+      : f.jumpKind
+        ? `<button type="button" class="target-btn mono" data-jump-sec="${esc(f.jumpKey)}">${esc(f.target)}</button>`
+        : `<span class="mono">${esc(f.target)}</span>`;
+    const pillHtml = f.metric === "exchanges" && f.rel != null
+      ? `<span class="dp ${f.rel > 0 ? "worse" : f.rel < 0 ? "better" : "neutral"}">${f.rel > 0 ? "▲ +" : f.rel < 0 ? "▼ " : ""}${f.rel} exch</span>`
+      : (f.numA != null && f.numB != null)
+        ? deltaPill(f.rel, f.numA, f.numB, f.lowerIsBetter, false)
+        : `<span class="muted">—</span>`;
+    const linksHtml = (f.linked_to || []).map(id =>
+      `<span class="link-pill mono" data-jump-finding="${esc(id)}" data-hover-link="${esc(id)}">${esc(id)}</span>`
+    ).join("") || `<span class="faint">—</span>`;
+
+    let html = `<tr class="data-row sev-${esc(f.severity)}" id="finding-${esc(f.id)}" data-fid="${esc(f.id)}">
+      <td><button type="button" class="exp-btn" data-exp-finding="${esc(f.id)}" aria-expanded="${exp}">${exp ? "▾" : "▸"}</button></td>
+      <td class="mono" style="font-weight:700">${esc(f.id)}</td>
+      <td><span class="badge b-${esc(f.severity)}">${esc(f.severity)}</span></td>
+      <td><span class="cat-name"><span class="dot" style="background:${catColors[f.category] || "#8b97ad"}"></span>${esc(humanCat(f.category))}</span></td>
+      <td>${targetHtml}</td>
+      <td class="mono muted">${esc(f.metric)}</td>
+      <td class="num muted">${esc(f.valA)}</td>
+      <td class="num" style="font-weight:600">${esc(f.valB)}</td>
+      <td class="num">${pillHtml}</td>
+      <td class="num ${f.impact_ms > 0 ? "worse" : f.impact_ms < 0 ? "better" : "muted"}" style="font-weight:600">${f.impact_ms != null ? fmtSignedDur(f.impact_ms) : "—"}</td>
+      <td>${f.impact_ms != null ? divBar(f.impact_ms, maxImp, true) : `<span class="faint">—</span>`}</td>
+      <td>${linksHtml}</td>
+    </tr>`;
+
+    if (exp) {
+      const detList = (f.details || []).map(d => `<li class="mono" style="font-size:11.5px;color:var(--muted)">${esc(d)}</li>`).join("");
+      const qHtml = f.stageRef && f.stageRef.metrics.length ? `<div style="margin-top:8px">${renderQuantilePanel(f.stageRef.metrics)}</div>` : "";
+      html += `<tr class="detail-row"><td colspan="12">
+        <div style="font-weight:600;margin-bottom:6px">${esc(f.summary)}</div>
+        ${detList ? `<ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:3px">${detList}</ul>` : ""}
+        ${qHtml}
+      </td></tr>`;
+    }
+    return html;
+  }).join("");
+}
+
+// 8. Stages Table (Dedicated Split Columns + Visual Bars + Auto-Hidden Zero Cols + Quantile Strip)
+const anySpill = allStages.some(s => s.spillA > 0 || s.spillB > 0);
+const anyFail = allStages.some(s => s.failA > 0 || s.failB > 0);
+const anySkew = allStages.some(s => s.skewA != null || s.skewB != null);
+
 function renderStages() {
-  const q = document.getElementById("stage-filter").value.toLowerCase();
-  const cpOnly = document.getElementById("cp-only").checked;
-  const changedOnly = document.getElementById("changed-only").checked;
-  const rows = stageRows
-    .filter(r => (!changedOnly || r.changed) && (!cpOnly || r.cp) && (!q || r.name.toLowerCase().includes(q) || r.idLabel.includes(q)))
-    .sort((a, b) => {
-      const av = a[sortCol], bv = b[sortCol];
-      const cmp = typeof av === "string" ? av.localeCompare(bv) : (av - bv);
-      return sortAsc ? cmp : -cmp;
-    });
-  document.getElementById("s-shown").textContent = rows.length;
+  const q = state.sSearch.toLowerCase();
+  const rows = allStages.filter(r => {
+    if (state.sMode === "changed" && !r.changed) return false;
+    if (state.sMode === "cp" && !r.cp) return false;
+    if (state.sMode === "unmatched" && r.status === "matched") return false;
+    if (q && !(r.name.toLowerCase().includes(q) || r.label.toLowerCase().includes(q) || String(r.baseId ?? "").includes(q) || String(r.candId ?? "").includes(q))) return false;
+    return true;
+  });
+
+  rows.sort((a, b) => {
+    const col = state.sSortCol;
+    const av = a[col] ?? -Infinity, bv = b[col] ?? -Infinity;
+    const cmp = typeof av === "string" ? av.localeCompare(bv) : (av - bv);
+    return state.sSortAsc ? cmp : -cmp;
+  });
+
+  const showSpill = state.sShowAllCols || anySpill;
+  const showFail = state.sShowAllCols || anyFail;
+  const hiddenCols = [];
+  if (!showSpill) hiddenCols.push("Disk Spill");
+  if (!showFail) hiddenCols.push("Failed Tasks");
+
+  const cols = [
+    { key: "_exp", label: "", sortable: false, num: false, w: "28px" },
+    { key: "status", label: "Status", sortable: true },
+    { key: "baseId", label: "Stage A", sortable: true, num: true },
+    { key: "candId", label: "Stage B", sortable: true, num: true },
+    { key: "name", label: "Stage Name", sortable: true },
+    { key: "cpPct", label: "CP", sortable: true, num: true },
+    { key: "wallA", label: "Wall A", sortable: true, num: true },
+    { key: "wallB", label: "Wall B", sortable: true, num: true },
+    { key: "wallDelta", label: "Δ Wall", sortable: true, num: true },
+    { key: "_bar", label: "Δ Bar", sortable: false, w: "92px" },
+    { key: "wallRel", label: "Δ%", sortable: true, num: true },
+    ...(anySkew ? [
+      { key: "skewA", label: "Skew A", sortable: true, num: true },
+      { key: "skewB", label: "Skew B", sortable: true, num: true },
+    ] : []),
+    ...(showSpill ? [{ key: "spillB", label: "Spill B", sortable: true, num: true }] : []),
+    ...(showFail ? [{ key: "failDelta", label: "Fail Δ", sortable: true, num: true }] : [])
+  ];
+
+  document.getElementById("stage-thead-row").innerHTML = cols.map(c => {
+    const active = c.sortable && state.sSortCol === c.key;
+    const arrow = active ? (state.sSortAsc ? " ▲" : " ▼") : "";
+    return `<th class="${c.sortable ? "sortable" : ""}${active ? " sorted" : ""}${c.num ? " num" : ""}" ${c.sortable ? `data-ssort="${c.key}" tabindex="0" aria-sort="${active ? (state.sSortAsc ? "ascending" : "descending") : "none"}"` : ""} ${c.w ? `style="width:${c.w}"` : ""}>${esc(c.label)}${arrow}</th>`;
+  }).join("");
+
+  document.getElementById("s-count-pill").textContent = `${rows.length} / ${allStages.length}`;
+  const maxAbs = Math.max(...rows.map(r => Math.abs(r.wallDelta)), 1);
   const tb = document.querySelector("#stage-table tbody");
-  tb.innerHTML = rows.length ? rows.map(r => `<tr>
-    <td class="mono">${esc(r.idLabel)}</td>
-    <td>${esc(r.name)}</td>
-    <td>${r.cp ? `<span class="cp-tag">CP${r.cpPct != null ? ` ${r.cpPct.toFixed(0)}%` : ""}</span>` : "-"}</td>
-    <td class="num">${fmtDur(r.wall_before)}</td>
-    <td class="num">${fmtDur(r.wall_after)}</td>
-    <td class="num ${r.wall_delta > 0 ? "pos" : r.wall_delta < 0 ? "neg" : ""}">${r.wall_delta > 0 ? "+" : ""}${fmtDur(r.wall_delta)}</td>
-    <td class="num">${esc(r.skewLabel)}</td>
-    <td class="num">${esc(r.spillLabel)}</td>
-    <td class="num">${esc(r.failLabel)}</td>
-  </tr>`).join("") : `<tr><td colspan="9" class="empty">No changed stages (uncheck "Changed stages only" to view all ${stageRows.length} stages).</td></tr>`;
-}
-document.querySelectorAll("#stage-table th.sortable").forEach(th => th.addEventListener("click", () => {
-  const col = th.dataset.col;
-  if (sortCol === col) sortAsc = !sortAsc; else { sortCol = col; sortAsc = false; }
-  renderStages();
-}));
-document.getElementById("stage-filter").addEventListener("input", renderStages);
-document.getElementById("cp-only").addEventListener("change", renderStages);
-document.getElementById("changed-only").addEventListener("change", renderStages);
-renderStages();
 
-// 7. SQL Plans & Config Diffs
-document.getElementById("p-count").textContent = R.sql_plan_diffs.length;
-const pWrap = document.getElementById("plan-wrap");
-pWrap.innerHTML = R.sql_plan_diffs.length
-  ? `<table><thead><tr><th>SQL A &rarr; B</th><th>Description</th><th class="num">&Delta; Exchanges</th><th class="num">Native Ops</th><th class="num">Fallbacks / Trans</th><th>Reasons</th></tr></thead><tbody>` +
-    R.sql_plan_diffs.map(p => `<tr>
-      <td class="mono">#${p.baseline_exec_id} → #${p.candidate_exec_id}</td>
+  if (!rows.length) {
+    tb.innerHTML = `<tr><td colspan="${cols.length}" class="empty">No stages match the current filter.</td></tr>`;
+  } else {
+    let prevName = null;
+    tb.innerHTML = rows.map(r => {
+      const exp = state.sExpanded.has(r.key);
+      const statusBadge = r.status === "new" ? `<span class="badge b-new">NEW</span>`
+        : r.status === "removed" ? `<span class="badge b-gone">GONE</span>`
+        : `<span class="muted" style="font-size:11px" title="Match: ${(r.confidence*100).toFixed(0)}% (${esc(r.basis)})">match</span>`;
+      const sameName = prevName === r.name;
+      prevName = r.name;
+      const nameHtml = sameName
+        ? `<span class="faint" title="${esc(r.name)}">${esc(r.name)}</span>`
+        : `<span title="${esc(r.name)}">${esc(r.name)}</span>`;
+      const cpHtml = r.cp
+        ? `<span class="ring-cell">${progressRing(r.cpPct > 0 ? r.cpPct : 100)}<span>${r.cpPct > 0 ? `${r.cpPct.toFixed(0)}%` : "CP"}</span></span>`
+        : `<span class="faint">—</span>`;
+      const skewBCls = r.skewB != null && r.skewB >= 5 ? "worse" : r.skewB != null && r.skewB >= 3 ? "b-warn" : "";
+
+      let html = `<tr class="data-row" id="stage-${esc(r.key)}">
+        <td><button type="button" class="exp-btn" data-exp-stage="${esc(r.key)}" aria-expanded="${exp}">${exp ? "▾" : "▸"}</button></td>
+        <td>${statusBadge}</td>
+        <td class="num mono muted">${r.baseId != null ? r.baseId : "—"}</td>
+        <td class="num mono" style="font-weight:600">${r.candId != null ? r.candId : "—"}</td>
+        <td>${nameHtml}</td>
+        <td class="num">${cpHtml}</td>
+        <td class="num muted">${fmtDur(r.wallA)}</td>
+        <td class="num" style="font-weight:600">${fmtDur(r.wallB)}</td>
+        <td class="num ${r.wallDelta > 0 ? "worse" : r.wallDelta < 0 ? "better" : "muted"}" style="font-weight:600">${fmtSignedDur(r.wallDelta)}</td>
+        <td>${divBar(r.wallDelta, maxAbs, true)}</td>
+        <td class="num">${deltaPill(r.wallRel, r.wallA, r.wallB, true, false)}</td>
+        ${anySkew ? `<td class="num muted">${r.skewA != null ? `${r.skewA.toFixed(1)}x` : "—"}</td>
+        <td class="num ${skewBCls}">${r.skewB != null ? `${r.skewB.toFixed(1)}x` : "—"}</td>` : ""}
+        ${showSpill ? `<td class="num ${r.spillB > r.spillA ? "worse" : "muted"}">${r.spillB > 0 ? fmtBytes(r.spillB) : "—"}</td>` : ""}
+        ${showFail ? `<td class="num ${r.failDelta > 0 ? "worse" : "muted"}">${r.failDelta !== 0 ? `${r.failDelta > 0 ? "+" : ""}${r.failDelta}` : "0"}</td>` : ""}
+      </tr>`;
+
+      if (exp) {
+        const extra = r.status !== "matched"
+          ? `<div class="muted" style="font-size:12px">Unmatched ${esc(r.status)} stage &middot; Tasks: ${r.numTasks ?? "—"} &middot; Disk Spill: ${fmtBytes(r.spillB || r.spillA)} &middot; GC: ${fmtDur(r.gcB || r.gcA)}</div>`
+          : renderQuantilePanel(r.metrics);
+        html += `<tr class="detail-row"><td colspan="${cols.length}">${extra}</td></tr>`;
+      }
+      return html;
+    }).join("");
+  }
+
+  const unchangedCnt = allStages.filter(r => !r.changed).length;
+  document.getElementById("s-foot").innerHTML = `
+    <span>${R.summary.matched_stages} matched &middot; +${R.summary.only_candidate_stages} new &middot; −${R.summary.only_baseline_stages} removed${state.sMode === "changed" && unchangedCnt > 0 ? ` &middot; ${unchangedCnt} unchanged hidden` : ""}</span>
+    <span>${hiddenCols.length ? `Hidden (all zero): ${esc(hiddenCols.join(", "))} <button type="button" class="text-btn" data-toggle-cols="1">show all</button>` : (state.sShowAllCols ? `<button type="button" class="text-btn" data-toggle-cols="1">hide zero columns</button>` : "")}</span>`;
+}
+
+// 9. SQL Physical Plan & Native Accelerator Diffs
+(function renderPlans() {
+  const plans = R.sql_plan_diffs || [];
+  document.getElementById("p-count-pill").textContent = plans.length;
+  const exchTotal = plans.reduce((a, p) => a + p.exchange_delta, 0);
+  document.getElementById("p-hint").textContent = plans.length
+    ? `${plans.length} plan(s) changed · ${exchTotal >= 0 ? "+" : ""}${exchTotal} exchanges`
+    : "No physical plan changes";
+  if (plans.some(p => p.join_strategy_downgraded || p.exchange_delta > 0 || p.fallback_nodes_after > p.fallback_nodes_before)) {
+    document.getElementById("sec-plans").open = true;
+  }
+  const hasNative = plans.some(p => p.native_operators_before > 0 || p.native_operators_after > 0 || p.fallback_nodes_before > 0 || p.fallback_nodes_after > 0);
+  const wrap = document.getElementById("plan-wrap");
+  if (!plans.length) {
+    wrap.innerHTML = `<div class="empty">No SQL physical plan changes detected.</div>`;
+    return;
+  }
+  const fmtJoins = (before, after) => {
+    const countMap = arr => arr.reduce((m, x) => (m.set(x, (m.get(x) || 0) + 1), m), new Map());
+    const mb = countMap(before || []), ma = countMap(after || []);
+    const keys = new Set([...mb.keys(), ...ma.keys()]);
+    return [...keys].map(k => {
+      const cb = mb.get(k) || 0, ca = ma.get(k) || 0;
+      if (cb === ca) return `<span class="join-chip">${esc(k)} ×${ca}</span>`;
+      if (ca === 0) return `<span class="join-chip rm">${esc(k)} ${cb}→0</span>`;
+      return `<span class="join-chip add">${esc(k)} ${cb}→${ca}</span>`;
+    }).join("") || `<span class="faint">—</span>`;
+  };
+  wrap.innerHTML = `<table><thead><tr>
+    <th class="num">SQL A</th><th class="num">SQL B</th><th>Description</th>
+    <th class="num">Dur A</th><th class="num">Dur B</th><th class="num">&Delta; Dur</th>
+    <th class="num">&Delta; Exch</th><th>Join Strategies</th>
+    ${hasNative ? `<th class="num">Native Cov</th><th class="num">Fallbacks</th><th>Reasons</th>` : ""}
+  </tr></thead><tbody>` + plans.map(p => {
+    const covB = (p.native_operators_after + p.fallback_nodes_after) > 0
+      ? (p.native_operators_after / (p.native_operators_after + p.fallback_nodes_after)) * 100 : 0;
+    return `<tr class="data-row">
+      <td class="num mono muted">#${p.baseline_exec_id}</td>
+      <td class="num mono" style="font-weight:600">#${p.candidate_exec_id}</td>
       <td>${esc(p.description)}</td>
-      <td class="num ${p.exchange_delta > 0 ? "pos" : ""}">${p.exchange_delta > 0 ? "+" : ""}${p.exchange_delta}</td>
-      <td class="num">${p.native_operators_before} → ${p.native_operators_after}</td>
-      <td class="num">${p.fallback_nodes_before}→${p.fallback_nodes_after} / ${p.native_transitions_before}→${p.native_transitions_after}</td>
-      <td>${esc((p.fallback_reasons_after || []).join("; ") || "-")}</td>
-    </tr>`).join("") + `</tbody></table>`
-  : `<div class="empty">No SQL physical plan changes detected.</div>`;
+      <td class="num muted">${fmtDur(p.duration_delta.before)}</td>
+      <td class="num">${fmtDur(p.duration_delta.after)}</td>
+      <td class="num">${deltaPill(p.duration_delta.rel_delta, p.duration_delta.before, p.duration_delta.after, true, false)}</td>
+      <td class="num ${p.exchange_delta > 0 ? "worse" : p.exchange_delta < 0 ? "better" : "muted"}" style="font-weight:600">${p.exchange_delta > 0 ? "+" : ""}${p.exchange_delta}</td>
+      <td>${fmtJoins(p.join_strategies_before, p.join_strategies_after)}</td>
+      ${hasNative ? `<td class="num"><span class="ring-cell">${progressRing(covB, "var(--better)")}${covB.toFixed(0)}%</span></td>
+      <td class="num">${p.fallback_nodes_before} → ${p.fallback_nodes_after}</td>
+      <td class="muted">${esc((p.fallback_reasons_after || []).slice(0, 3).join("; ") || "—")}</td>` : ""}
+    </tr>`;
+  }).join("") + `</tbody></table>`;
+})();
 
+// 10. Spark Config Diffs
 function renderConfigs() {
-  const q = document.getElementById("cfg-filter").value.toLowerCase();
-  const perfOnly = document.getElementById("perf-only").checked;
-  const rows = R.config_diffs.filter(c => (!perfOnly || c.performance_relevant) && (!q || c.key.toLowerCase().includes(q)));
-  document.getElementById("c-count").textContent = rows.length;
-  document.getElementById("cfg-wrap").innerHTML = rows.length
-    ? `<table><thead><tr><th>Key</th><th>Perf</th><th>Baseline (A)</th><th>Candidate (B)</th></tr></thead><tbody>` +
-      rows.map(c => `<tr><td class="mono">${esc(c.key)}</td><td>${c.performance_relevant ? `<span class="badge b-warn">PERF</span>` : "-"}</td><td class="mono">${esc(c.before ?? "<unset>")}</td><td class="mono">${esc(c.after ?? "<unset>")}</td></tr>`).join("") +
-      `</tbody></table>`
-    : `<div class="empty">No matching config diffs.</div>`;
+  const q = state.cSearch.toLowerCase();
+  const all = R.config_diffs || [];
+  const rows = all.filter(c => (state.cMode === "all" || c.performance_relevant) && (!q || c.key.toLowerCase().includes(q)));
+  document.getElementById("c-count-pill").textContent = `${rows.length} / ${all.length}`;
+  document.getElementById("c-hint").textContent = `${R.summary.perf_config_changes} perf-relevant · ${R.summary.noise_config_changes_hidden} ephemeral hidden`;
+  const wrap = document.getElementById("cfg-wrap");
+  if (!rows.length) {
+    wrap.innerHTML = `<div class="empty">No matching config diffs.</div>`;
+    return;
+  }
+  wrap.innerHTML = `<table><thead><tr>
+    <th>Key</th><th>Change</th><th>Perf</th><th>Baseline (A)</th><th>Candidate (B)</th>
+  </tr></thead><tbody>` + rows.map(c => `<tr class="data-row">
+    <td class="mono">${esc(c.key)}</td>
+    <td><span class="badge b-${c.kind === "added" ? "new" : c.kind === "removed" ? "gone" : "info"}">${esc(c.kind)}</span></td>
+    <td>${c.performance_relevant ? `<span class="badge b-warn">PERF</span>` : `<span class="faint">—</span>`}</td>
+    <td class="mono muted">${c.before != null ? esc(c.before) : `<span class="faint">unset</span>`}</td>
+    <td class="mono" style="font-weight:600">${c.after != null ? esc(c.after) : `<span class="faint">unset</span>`}</td>
+  </tr>`).join("") + `</tbody></table>`;
 }
-document.getElementById("cfg-filter").addEventListener("input", renderConfigs);
-document.getElementById("perf-only").addEventListener("change", renderConfigs);
-renderConfigs();
+if ((R.summary.perf_config_changes || 0) > 0 && (R.summary.perf_config_changes || 0) <= 10) {
+  document.getElementById("sec-config").open = true;
+}
+
+function renderAll() {
+  renderStageChart();
+  renderCatChart();
+  renderFindings();
+  renderStages();
+  renderConfigs();
+}
+
+// Unified Delegated Event Handling (Zero Inline Handlers!)
+function jumpToFinding(id) {
+  let el = document.getElementById("finding-" + id);
+  if (!el) {
+    state.catFilter = null; state.fSevs.clear(); state.fDir = "all"; state.fSearch = "";
+    document.getElementById("f-search").value = "";
+    document.querySelectorAll("#f-dir-seg button").forEach(b => b.classList.toggle("active", b.dataset.fdir === "all"));
+    renderCatChart(); renderFindings();
+    showToast(`Filters cleared to reveal ${id}`);
+    el = document.getElementById("finding-" + id);
+  }
+  if (el) {
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+  }
+}
+
+function jumpToStage(key) {
+  state.sExpanded.add(key);
+  let el = document.getElementById("stage-" + key);
+  if (!el) {
+    state.sMode = "all"; state.sSearch = "";
+    document.getElementById("s-search").value = "";
+    document.querySelectorAll("#s-mode-seg button").forEach(b => b.classList.toggle("active", b.dataset.smode === "all"));
+    renderStages();
+    el = document.getElementById("stage-" + key);
+  } else {
+    renderStages();
+    el = document.getElementById("stage-" + key);
+  }
+  if (el) {
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+  }
+}
+
+document.addEventListener("click", e => {
+  const t = e.target.closest("[data-stage-sort],[data-stage-view],[data-cat-view],[data-filter-cat],[data-fdir],[data-fsev],[data-fsort],[data-exp-finding],[data-jump-finding],[data-jump-stage],[data-jump-sec],[data-smode],[data-ssort],[data-exp-stage],[data-toggle-cols],[data-cmode],[data-kpi-action]");
+  if (!t) return;
+
+  if (t.dataset.stageSort) {
+    state.stageChartSort = t.dataset.stageSort;
+    document.querySelectorAll("#stage-sort-seg button").forEach(b => b.classList.toggle("active", b === t));
+    renderStageChart();
+  } else if (t.dataset.stageView) {
+    state.stageChartView = t.dataset.stageView;
+    document.querySelectorAll("#stage-view-seg button").forEach(b => b.classList.toggle("active", b === t));
+    renderStageChart();
+  } else if (t.dataset.catView) {
+    state.catView = t.dataset.catView;
+    document.querySelectorAll("#cat-view-seg button").forEach(b => b.classList.toggle("active", b === t));
+    renderCatChart();
+  } else if (t.dataset.filterCat) {
+    state.catFilter = state.catFilter === t.dataset.filterCat ? null : t.dataset.filterCat;
+    renderCatChart(); renderFindings();
+  } else if (t.dataset.fdir) {
+    state.fDir = t.dataset.fdir;
+    document.querySelectorAll("#f-dir-seg button").forEach(b => b.classList.toggle("active", b === t));
+    renderFindings();
+  } else if (t.dataset.fsev) {
+    const sev = t.dataset.fsev;
+    if (state.fSevs.has(sev)) state.fSevs.delete(sev); else state.fSevs.add(sev);
+    renderFindings();
+  } else if (t.dataset.fsort) {
+    const col = t.dataset.fsort;
+    if (state.fSortCol === col) state.fSortAsc = !state.fSortAsc;
+    else { state.fSortCol = col; state.fSortAsc = (col === "id" || col === "category" || col === "target"); }
+    renderFindings();
+  } else if (t.dataset.expFinding) {
+    const id = t.dataset.expFinding;
+    if (state.fExpanded.has(id)) state.fExpanded.delete(id); else state.fExpanded.add(id);
+    renderFindings();
+  } else if (t.dataset.jumpFinding) {
+    jumpToFinding(t.dataset.jumpFinding);
+  } else if (t.dataset.jumpStage) {
+    jumpToStage(t.dataset.jumpStage);
+  } else if (t.dataset.jumpSec) {
+    const sec = document.getElementById(t.dataset.jumpSec);
+    if (sec) { if (sec.tagName === "DETAILS") sec.open = true; sec.scrollIntoView({ behavior: "smooth", block: "start" }); }
+  } else if (t.dataset.smode) {
+    state.sMode = t.dataset.smode;
+    document.querySelectorAll("#s-mode-seg button").forEach(b => b.classList.toggle("active", b === t));
+    renderStages();
+  } else if (t.dataset.ssort) {
+    const col = t.dataset.ssort;
+    if (state.sSortCol === col) state.sSortAsc = !state.sSortAsc;
+    else { state.sSortCol = col; state.sSortAsc = (col === "name" || col === "status"); }
+    renderStages();
+  } else if (t.dataset.expStage) {
+    const k = t.dataset.expStage;
+    if (state.sExpanded.has(k)) state.sExpanded.delete(k); else state.sExpanded.add(k);
+    renderStages();
+  } else if (t.dataset.toggleCols) {
+    state.sShowAllCols = !state.sShowAllCols;
+    renderStages();
+  } else if (t.dataset.cmode) {
+    state.cMode = t.dataset.cmode;
+    document.querySelectorAll("#c-mode-seg button").forEach(b => b.classList.toggle("active", b === t));
+    renderConfigs();
+  } else if (t.dataset.kpiAction) {
+    const act = t.dataset.kpiAction;
+    if (act === "spill") {
+      state.sMode = "all"; state.sSortCol = "spillB"; state.sSortAsc = false;
+      document.querySelectorAll("#s-mode-seg button").forEach(b => b.classList.toggle("active", b.dataset.smode === "all"));
+      renderStages();
+      document.getElementById("sec-stages").scrollIntoView({ behavior: "smooth" });
+    } else if (act === "plans") {
+      const p = document.getElementById("sec-plans"); p.open = true; p.scrollIntoView({ behavior: "smooth" });
+    } else if (act === "gc") {
+      state.catFilter = "gc_pressure"; renderCatChart(); renderFindings();
+      document.getElementById("sec-findings").scrollIntoView({ behavior: "smooth" });
+    } else {
+      document.getElementById(act === "findings" ? "sec-findings" : "sec-stages").scrollIntoView({ behavior: "smooth" });
+    }
+  }
+});
+
+// Causal chain hover highlight
+document.addEventListener("mouseover", e => {
+  const lp = e.target.closest("[data-hover-link]");
+  if (!lp) return;
+  const el = document.getElementById("finding-" + lp.dataset.hoverLink);
+  if (el) el.classList.add("linked-hover");
+});
+document.addEventListener("mouseout", e => {
+  const lp = e.target.closest("[data-hover-link]");
+  if (!lp) return;
+  const el = document.getElementById("finding-" + lp.dataset.hoverLink);
+  if (el) el.classList.remove("linked-hover");
+});
+
+document.getElementById("f-search").addEventListener("input", e => { state.fSearch = e.target.value; renderFindings(); });
+document.getElementById("f-reset").addEventListener("click", () => {
+  state.catFilter = null; state.fSevs.clear(); state.fDir = "all"; state.fSearch = "";
+  document.getElementById("f-search").value = "";
+  document.querySelectorAll("#f-dir-seg button").forEach(b => b.classList.toggle("active", b.dataset.fdir === "all"));
+  renderCatChart(); renderFindings();
+});
+document.getElementById("s-search").addEventListener("input", e => { state.sSearch = e.target.value; renderStages(); });
+document.getElementById("c-search").addEventListener("input", e => { state.cSearch = e.target.value; renderConfigs(); });
+document.querySelectorAll(".nav a[href^='#sec-']").forEach(a => a.addEventListener("click", () => {
+  const target = document.getElementById(a.getAttribute("href").slice(1));
+  if (target && target.tagName === "DETAILS") target.open = true;
+}));
+window.addEventListener("beforeprint", () => {
+  document.querySelectorAll("details.fold").forEach(d => { d.open = true; });
+});
+
+renderAll();
 </script>
 </body>
 </html>

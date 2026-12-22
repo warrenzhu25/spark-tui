@@ -283,6 +283,22 @@ pub struct ExecutiveSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UnmatchedStage {
+    pub side: String,
+    pub stage_id: u64,
+    pub name: String,
+    pub wall_time_ms: u64,
+    pub num_tasks: u64,
+    pub failed_tasks: u64,
+    pub disk_spill_bytes: f64,
+    pub shuffle_write_bytes: f64,
+    pub gc_time_ms: f64,
+    pub skew: f64,
+    #[serde(default)]
+    pub on_critical_path: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DiffReport {
     pub schema_version: u32,
     pub baseline: AppMeta,
@@ -292,6 +308,8 @@ pub struct DiffReport {
     pub config_diffs: Vec<ConfigDelta>,
     pub sql_plan_diffs: Vec<SqlPlanDelta>,
     pub stage_diffs: Vec<StageDelta>,
+    #[serde(default)]
+    pub unmatched_stages: Vec<UnmatchedStage>,
     pub executor_diff: ExecutorDelta,
 }
 
@@ -519,6 +537,52 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
         noise_config_changes_hidden: noise_hidden,
     };
 
+    let mut unmatched_stages =
+        Vec::with_capacity(stage_align.only_baseline.len() + stage_align.only_candidate.len());
+    for &idx in &stage_align.only_baseline {
+        let s = &baseline.stages[idx];
+        let skew = s
+            .metric_sketch(MetricId::TaskDurationMs)
+            .map(|d| d.skew_ratio())
+            .unwrap_or(1.0);
+        unmatched_stages.push(UnmatchedStage {
+            side: "baseline".to_string(),
+            stage_id: s.stage_id,
+            name: s.name.clone(),
+            wall_time_ms: s.wall_time_ms,
+            num_tasks: s.num_tasks,
+            failed_tasks: s.failed_tasks,
+            disk_spill_bytes: s.metric_sum(MetricId::DiskSpillBytes),
+            shuffle_write_bytes: s.metric_sum(MetricId::ShuffleWriteBytes),
+            gc_time_ms: s.metric_sum(MetricId::JvmGcTimeMs),
+            skew,
+            on_critical_path: false,
+        });
+    }
+    for &idx in &stage_align.only_candidate {
+        let s = &candidate.stages[idx];
+        let skew = s
+            .metric_sketch(MetricId::TaskDurationMs)
+            .map(|d| d.skew_ratio())
+            .unwrap_or(1.0);
+        let on_cp = cand_cp
+            .as_ref()
+            .is_some_and(|cp| cp.stage_ids.contains(&s.stage_id));
+        unmatched_stages.push(UnmatchedStage {
+            side: "candidate".to_string(),
+            stage_id: s.stage_id,
+            name: s.name.clone(),
+            wall_time_ms: s.wall_time_ms,
+            num_tasks: s.num_tasks,
+            failed_tasks: s.failed_tasks,
+            disk_spill_bytes: s.metric_sum(MetricId::DiskSpillBytes),
+            shuffle_write_bytes: s.metric_sum(MetricId::ShuffleWriteBytes),
+            gc_time_ms: s.metric_sum(MetricId::JvmGcTimeMs),
+            skew,
+            on_critical_path: on_cp,
+        });
+    }
+
     DiffReport {
         schema_version: REPORT_SCHEMA_VERSION,
         baseline: baseline.meta.clone(),
@@ -528,6 +592,7 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
         config_diffs,
         sql_plan_diffs,
         stage_diffs,
+        unmatched_stages,
         executor_diff,
     }
 }

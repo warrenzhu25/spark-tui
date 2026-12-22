@@ -49,8 +49,11 @@ pub fn render_diff(
 
 pub fn render_html(report: &DiffReport) -> Result<String> {
     let raw_json = serde_json::to_string(report)?;
-    // Prevent `</script>` breakout when embedding JSON in an inline `<script>` tag.
-    let safe_json = raw_json.replace("</", "<\\/");
+    // Prevent `</script>` breakout and JS line-separator issues when embedding JSON in `<script>`.
+    let safe_json = raw_json
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
     Ok(HTML_TEMPLATE.replace("__DIFF_REPORT_JSON__", &safe_json))
 }
 
@@ -456,5 +459,43 @@ fn render_finding(out: &mut String, f: &Finding) {
     }
     if !f.linked_to.is_empty() {
         let _ = writeln!(out, "     - linked_to: [{}]", f.linked_to.join(", "));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spark_core::diff::diff_snapshots;
+    use spark_core::model::AppSnapshot;
+
+    #[test]
+    fn render_html_escapes_script_breakout_and_has_no_inline_handlers() {
+        let mut base = AppSnapshot::default();
+        base.meta.app_id = "app-1".into();
+        base.meta.app_name = "evil</script><script>alert(1)</script>".into();
+        base.meta.wall_time_ms = 1000;
+
+        let mut cand = base.clone();
+        cand.meta.app_id = "app-2".into();
+        cand.meta.wall_time_ms = 2000;
+
+        let report = diff_snapshots(&base, &cand);
+        let html = render_html(&report).expect("render_html");
+        assert!(
+            !html.contains("evil</script>"),
+            "raw </script> must be escaped as \\u003c"
+        );
+        assert!(html.contains("\\u003c/script>"));
+        assert_eq!(
+            HTML_TEMPLATE.matches("__DIFF_REPORT_JSON__").count(),
+            1,
+            "HTML template must contain the JSON placeholder exactly once"
+        );
+        for attr in ["onclick=", "onchange=", "oninput=", "onerror=", "onload="] {
+            assert!(
+                !HTML_TEMPLATE.contains(attr),
+                "template must use delegated data-* listeners, not inline {attr}"
+            );
+        }
     }
 }
