@@ -161,6 +161,29 @@ pub struct JobRecord {
     pub sql_execution_id: Option<u64>,
 }
 
+/// Bounded per-executor/host rollup inside a stage for straggler-node attribution.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HostStageStats {
+    pub executor_id: String,
+    pub host: String,
+    pub tasks: u64,
+    pub failed_tasks: u64,
+    pub duration_sum_ms: f64,
+    pub duration_max_ms: f64,
+    pub fetch_wait_sum_ms: f64,
+    pub disk_spill_bytes: f64,
+}
+
+impl HostStageStats {
+    pub fn mean_duration_ms(&self) -> f64 {
+        if self.tasks == 0 {
+            0.0
+        } else {
+            self.duration_sum_ms / (self.tasks as f64)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StageRecord {
     pub stage_id: u64,
@@ -179,6 +202,8 @@ pub struct StageRecord {
     pub failure_reason: Option<String>,
     pub sql_execution_id: Option<u64>,
     pub metrics: BTreeMap<MetricId, DistSketch>,
+    #[serde(default)]
+    pub host_stats: BTreeMap<String, HostStageStats>,
 }
 
 impl StageRecord {

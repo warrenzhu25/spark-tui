@@ -12,8 +12,8 @@ use serde_json::Value;
 use crate::lz4block::Lz4BlockReader;
 use crate::metric::MetricId;
 use crate::model::{
-    AppMeta, AppSnapshot, Capabilities, DistSketch, ExecutorTimelineSummary, JobRecord,
-    SqlExecutionRecord, StageRecord,
+    AppMeta, AppSnapshot, Capabilities, DistSketch, ExecutorTimelineSummary, HostStageStats,
+    JobRecord, SqlExecutionRecord, StageRecord,
 };
 use crate::shs::load_from_shs;
 
@@ -481,7 +481,15 @@ impl EventLogAccumulator {
                 }
 
                 let mut finish_ts_to_record = None;
+                let mut task_dur_ms: Option<f64> = None;
+                let mut task_exec_id: Option<String> = None;
+                let mut task_host: Option<String> = None;
                 if let Some(ti) = event.get("Task Info") {
+                    task_exec_id = ti
+                        .get("Executor ID")
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
+                    task_host = ti.get("Host").and_then(|v| v.as_str()).map(String::from);
                     let task_id = get_u64(ti, "Task ID");
                     let launch = get_i64(ti, "Launch Time").or_else(|| {
                         task_id.and_then(|tid| self.active_task_launch_ms.remove(&tid))
@@ -492,10 +500,13 @@ impl EventLogAccumulator {
                     if let (Some(start), Some(finish)) = (launch, get_i64(ti, "Finish Time")) {
                         let dur = finish.saturating_sub(start).max(0) as f64;
                         add_metric(&mut entry.metrics, MetricId::TaskDurationMs, dur);
+                        task_dur_ms = Some(dur);
                         finish_ts_to_record = Some(finish);
                     }
                 }
 
+                let mut task_disk_spill = 0.0;
+                let mut task_fetch_wait = 0.0;
                 if let Some(tm) = event.get("Task Metrics") {
                     if let Some(v) = get_f64(tm, "Executor Run Time") {
                         add_metric(&mut entry.metrics, MetricId::ExecutorRunTimeMs, v);
@@ -512,6 +523,7 @@ impl EventLogAccumulator {
                     }
                     if let Some(v) = get_f64(tm, "Disk Bytes Spilled") {
                         add_metric(&mut entry.metrics, MetricId::DiskSpillBytes, v);
+                        task_disk_spill = v;
                     }
                     if let Some(v) = get_f64(tm, "Peak Execution Memory") {
                         add_metric(&mut entry.metrics, MetricId::PeakExecutionMemoryBytes, v);
@@ -535,6 +547,7 @@ impl EventLogAccumulator {
                         add_metric(&mut entry.metrics, MetricId::ShuffleReadBytes, remote + local);
                         if let Some(v) = get_f64(sr, "Fetch Wait Time") {
                             add_metric(&mut entry.metrics, MetricId::ShuffleFetchWaitMs, v);
+                            task_fetch_wait = v;
                         }
                     }
                     if let Some(sw) = tm.get("Shuffle Write Metrics") {
@@ -542,6 +555,28 @@ impl EventLogAccumulator {
                             add_metric(&mut entry.metrics, MetricId::ShuffleWriteBytes, v);
                         }
                     }
+                }
+                if task_exec_id.is_some() || task_host.is_some() {
+                    let exec_id = task_exec_id.unwrap_or_else(|| "unknown".to_string());
+                    let host = task_host.unwrap_or_else(|| "unknown".to_string());
+                    let key = format!("{exec_id}@{host}");
+                    let hs = entry.host_stats.entry(key).or_insert_with(|| HostStageStats {
+                        executor_id: exec_id,
+                        host,
+                        ..HostStageStats::default()
+                    });
+                    hs.tasks += 1;
+                    if failed {
+                        hs.failed_tasks += 1;
+                    }
+                    if let Some(dur) = task_dur_ms {
+                        hs.duration_sum_ms += dur;
+                        if dur > hs.duration_max_ms {
+                            hs.duration_max_ms = dur;
+                        }
+                    }
+                    hs.fetch_wait_sum_ms += task_fetch_wait;
+                    hs.disk_spill_bytes += task_disk_spill;
                 }
                 if let Some(ts) = finish_ts_to_record {
                     self.record_ts(ts);
@@ -742,7 +777,14 @@ pub fn parse_physical_plan_summary(plan: &str) -> (Vec<String>, Vec<String>, usi
         if op == "Exchange" || op == "BroadcastExchange" {
             exchanges += 1;
         }
-        if op.ends_with("Join") {
+        if matches!(
+            op,
+            "BroadcastHashJoin"
+                | "SortMergeJoin"
+                | "ShuffledHashJoin"
+                | "BroadcastNestedLoopJoin"
+                | "CartesianProduct"
+        ) {
             joins.push(op.to_string());
         }
         operators.push(op.to_string());

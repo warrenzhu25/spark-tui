@@ -82,6 +82,26 @@ fn render_compact_or_md(report: &DiffReport, top: usize, show_all_config: bool) 
         format_signed_delta(Unit::DurationMs, s.wall_time.abs_delta),
         norm_str
     );
+    if let Some(ref cost) = s.total_executor_run_time {
+        if cost.before > 0.0 || cost.after > 0.0 {
+            let cost_pct = cost
+                .rel_delta
+                .map(|r| format!("{:+.1}%", r * 100.0))
+                .unwrap_or_else(|| "n/a".to_string());
+            let norm_cost = s
+                .volume_normalized_cost_rel
+                .map(|r| format!(" | Norm-Cost {:+.1}%", r * 100.0))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "Cost     : Core-Time {} -> {} ({}){}",
+                format_duration_ms(cost.before),
+                format_duration_ms(cost.after),
+                cost_pct,
+                norm_cost
+            );
+        }
+    }
     let _ = writeln!(
         out,
         "Stages   : {} matched, {} only-baseline, {} only-candidate | Disk Spill {} -> {} | Shuffle Write {} -> {}",

@@ -357,6 +357,7 @@ pub fn snapshot_from_shs_json(
                     .map(String::from),
                 sql_execution_id: stage_to_sql.get(&stage_id).copied(),
                 metrics,
+                host_stats: BTreeMap::new(),
             });
         }
     }

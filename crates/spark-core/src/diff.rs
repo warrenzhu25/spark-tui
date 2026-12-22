@@ -83,6 +83,9 @@ pub enum FindingCategory {
     GcPressure,
     ExecutorLoss,
     StageRegression,
+    NewStage,
+    StragglerNode,
+    CostRegression,
     TaskFailures,
 }
 
@@ -240,8 +243,12 @@ pub struct Finding {
 pub struct ExecutiveSummary {
     pub verdict: Verdict,
     pub wall_time: ScalarDelta,
+    #[serde(default)]
+    pub total_executor_run_time: Option<ScalarDelta>,
     pub input_bytes: ScalarDelta,
     pub volume_normalized_wall_rel: Option<f64>,
+    #[serde(default)]
+    pub volume_normalized_cost_rel: Option<f64>,
     pub total_disk_spill: ScalarDelta,
     pub total_shuffle_write: ScalarDelta,
     pub total_gc_time: ScalarDelta,
@@ -294,14 +301,31 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
         baseline.total_metric_sum(MetricId::JvmGcTimeMs),
         candidate.total_metric_sum(MetricId::JvmGcTimeMs),
     );
+    let exec_run_before = baseline.total_metric_sum(MetricId::ExecutorRunTimeMs);
+    let exec_run_after = candidate.total_metric_sum(MetricId::ExecutorRunTimeMs);
+    let exec_run_delta = ScalarDelta::compute(
+        MetricId::ExecutorRunTimeMs,
+        exec_run_before,
+        exec_run_after,
+    );
 
-    // Volume-normalized wall-clock ratio: (wall_after / input_after) / (wall_before / input_before) - 1
+    // Volume-normalized wall-clock & cost (core-time) ratios
     let volume_normalized_wall_rel = if baseline.meta.wall_time_ms > 0
         && baseline.total_input_bytes() > 0.0
         && candidate.total_input_bytes() > 0.0
     {
         let rate_before = (baseline.meta.wall_time_ms as f64) / baseline.total_input_bytes();
         let rate_after = (candidate.meta.wall_time_ms as f64) / candidate.total_input_bytes();
+        Some((rate_after - rate_before) / rate_before)
+    } else {
+        None
+    };
+    let volume_normalized_cost_rel = if exec_run_before > 0.0
+        && baseline.total_input_bytes() > 0.0
+        && candidate.total_input_bytes() > 0.0
+    {
+        let rate_before = exec_run_before / baseline.total_input_bytes();
+        let rate_after = exec_run_after / candidate.total_input_bytes();
         Some((rate_after - rate_before) / rate_before)
     } else {
         None
@@ -413,12 +437,28 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
     let total_task_failures_after: u64 = candidate.stages.iter().map(|s| s.failed_tasks).sum();
 
     // 5. Cross-dimension findings & causal linking
+    let only_cand_stages: Vec<&crate::model::StageRecord> = stage_align
+        .only_candidate
+        .iter()
+        .map(|&idx| &candidate.stages[idx])
+        .collect();
+    let matched_stage_pairs: Vec<(&crate::model::StageRecord, &crate::model::StageRecord)> =
+        stage_align
+            .matched
+            .iter()
+            .map(|m| (&baseline.stages[m.baseline_idx], &candidate.stages[m.candidate_idx]))
+            .collect();
     let findings = build_findings(
         &config_diffs,
         &sql_plan_diffs,
         &stage_diffs,
+        &matched_stage_pairs,
+        &only_cand_stages,
+        cand_cp.as_ref(),
         &executor_diff,
         &wall_delta,
+        &exec_run_delta,
+        volume_normalized_cost_rel,
     );
 
     // 6. Verdict
@@ -427,8 +467,10 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
     let summary = ExecutiveSummary {
         verdict,
         wall_time: wall_delta,
+        total_executor_run_time: Some(exec_run_delta),
         input_bytes: input_delta,
         volume_normalized_wall_rel,
+        volume_normalized_cost_rel,
         total_disk_spill: spill_delta,
         total_shuffle_write: shuffle_delta,
         total_gc_time: gc_delta,
@@ -534,6 +576,9 @@ pub fn analyze_snapshot(snapshot: &AppSnapshot) -> Vec<Finding> {
                 details: s.failure_reason.iter().cloned().collect(),
                 linked_to: Vec::new(),
             });
+        }
+        for straggler in detect_straggler_hosts(s) {
+            findings.push(straggler);
         }
     }
     if snapshot.executors.total_removed > 0 {
@@ -651,12 +696,100 @@ fn diff_sql_plans(baseline: &AppSnapshot, candidate: &AppSnapshot) -> Vec<SqlPla
     out
 }
 
+/// Detect straggler or unhealthy executors/hosts inside a single stage.
+fn detect_straggler_hosts(stage: &crate::model::StageRecord) -> Vec<Finding> {
+    if stage.host_stats.len() < 2 {
+        return Vec::new();
+    }
+    let mut means: Vec<f64> = stage
+        .host_stats
+        .values()
+        .filter(|h| h.tasks > 0)
+        .map(|h| h.mean_duration_ms())
+        .collect();
+    if means.len() < 2 {
+        return Vec::new();
+    }
+    means.sort_by(|a, b| a.total_cmp(b));
+    let median_mean = means[means.len() / 2];
+    let total_tasks: u64 = stage.host_stats.values().map(|h| h.tasks).sum();
+    let total_fetch_wait: f64 = stage.host_stats.values().map(|h| h.fetch_wait_sum_ms).sum();
+    let total_failed: u64 = stage.host_stats.values().map(|h| h.failed_tasks).sum();
+
+    let mut out = Vec::new();
+    for (key, h) in &stage.host_stats {
+        let mut reasons = Vec::new();
+        let mean_ms = h.mean_duration_ms();
+        let slow_node = median_mean > 0.0 && mean_ms >= median_mean * 2.5 && mean_ms >= 1_000.0;
+        if slow_node {
+            reasons.push(format!(
+                "mean task duration {} is {:.1}x cluster median ({})",
+                format_duration_ms(mean_ms),
+                mean_ms / median_mean,
+                format_duration_ms(median_mean)
+            ));
+        }
+        let task_share = if total_tasks > 0 {
+            (h.tasks as f64) / (total_tasks as f64)
+        } else {
+            0.0
+        };
+        let fetch_share = if total_fetch_wait >= 2_000.0 {
+            h.fetch_wait_sum_ms / total_fetch_wait
+        } else {
+            0.0
+        };
+        if fetch_share >= 0.50 && task_share <= 0.35 {
+            reasons.push(format!(
+                "concentrated {:.0}% of shuffle fetch wait ({}) on {:.0}% of tasks",
+                fetch_share * 100.0,
+                format_duration_ms(h.fetch_wait_sum_ms),
+                task_share * 100.0
+            ));
+        }
+        let fail_concentrated =
+            h.failed_tasks >= 2 && total_failed > 0 && (h.failed_tasks as f64 / total_failed as f64) >= 0.5;
+        if fail_concentrated {
+            reasons.push(format!(
+                "concentrated {}/{} failed tasks",
+                h.failed_tasks, total_failed
+            ));
+        }
+        if !reasons.is_empty() {
+            out.push(Finding {
+                id: String::new(),
+                severity: if fail_concentrated || mean_ms >= median_mean * 5.0 {
+                    Severity::Critical
+                } else {
+                    Severity::High
+                },
+                dimension: Dimension::Executor,
+                category: FindingCategory::StragglerNode,
+                impact_ms: Some((h.duration_max_ms - median_mean).max(0.0).round() as i64),
+                summary: format!(
+                    "Straggler node {} in Stage {} ({})",
+                    key, stage.stage_id, stage.name
+                ),
+                details: reasons,
+                linked_to: Vec::new(),
+            });
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_findings(
     config_diffs: &[ConfigDelta],
     sql_plan_diffs: &[SqlPlanDelta],
     stage_diffs: &[StageDelta],
+    matched_stage_pairs: &[(&crate::model::StageRecord, &crate::model::StageRecord)],
+    only_cand_stages: &[&crate::model::StageRecord],
+    cand_cp: Option<&crate::critical_path::CriticalPath>,
     executor_diff: &ExecutorDelta,
     wall_delta: &ScalarDelta,
+    exec_run_delta: &ScalarDelta,
+    volume_normalized_cost_rel: Option<f64>,
 ) -> Vec<Finding> {
     let mut tagged: Vec<(Option<u64>, Finding)> = Vec::new();
 
@@ -698,8 +831,8 @@ fn build_findings(
             let mut details = Vec::new();
             if p.join_strategy_downgraded {
                 details.push(format!(
-                    "joins: {:?} -> {:?}",
-                    p.join_strategies_before, p.join_strategies_after
+                    "joins: {}",
+                    format_join_summary(&p.join_strategies_before, &p.join_strategies_after)
                 ));
             }
             if p.exchange_delta != 0 {
@@ -840,6 +973,100 @@ fn build_findings(
         ));
     }
 
+    // Newly introduced expensive candidate stages (e.g. extra shuffle/join added in candidate)
+    for st in only_cand_stages {
+        let spill = st.metric_sum(MetricId::DiskSpillBytes);
+        if st.wall_time_ms >= 2_000 || st.failed_tasks > 0 || spill >= 50.0 * 1024.0 * 1024.0 {
+            let on_cp = cand_cp.is_some_and(|cp| cp.stage_ids.contains(&st.stage_id));
+            let mut details = vec![format!(
+                "wall_time: {} | tasks: {} (failed: {})",
+                format_duration_ms(st.wall_time_ms as f64),
+                st.num_tasks,
+                st.failed_tasks
+            )];
+            if on_cp {
+                details.push("critical_path: yes".to_string());
+            }
+            if spill > 0.0 {
+                details.push(format!("disk_spill: {}", format_bytes(spill)));
+            }
+            tagged.push((
+                st.sql_execution_id,
+                Finding {
+                    id: String::new(),
+                    severity: if st.failed_tasks > 0 || (on_cp && st.wall_time_ms >= 10_000) {
+                        Severity::Critical
+                    } else {
+                        Severity::High
+                    },
+                    dimension: Dimension::Stage,
+                    category: FindingCategory::NewStage,
+                    impact_ms: Some(st.wall_time_ms as i64),
+                    summary: format!(
+                        "New unmatched Stage {} \"{}\" added in candidate",
+                        st.stage_id, st.name
+                    ),
+                    details,
+                    linked_to: Vec::new(),
+                },
+            ));
+        }
+    }
+
+    // Per-stage NEW straggler host/executor detection in candidate
+    for &(sa, sb) in matched_stage_pairs {
+        let base_stragglers: BTreeSet<String> = detect_straggler_hosts(sa)
+            .into_iter()
+            .map(|f| f.summary.split(" in Stage ").next().unwrap_or("").to_string())
+            .collect();
+        for f in detect_straggler_hosts(sb) {
+            let node_prefix = f.summary.split(" in Stage ").next().unwrap_or("");
+            if !base_stragglers.contains(node_prefix) {
+                tagged.push((sb.sql_execution_id, f));
+            }
+        }
+    }
+    for st in only_cand_stages {
+        for f in detect_straggler_hosts(st) {
+            tagged.push((st.sql_execution_id, f));
+        }
+    }
+
+    // Application-level Cost (Core-Time) regression (catches runs whose wall time stayed flat via larger clusters)
+    let cost_rel = exec_run_delta.rel_delta.unwrap_or(0.0);
+    let norm_cost_regressed = volume_normalized_cost_rel.is_none_or(|r| r >= 0.15);
+    if exec_run_delta.significant && cost_rel >= 0.15 && norm_cost_regressed {
+        let mut details = vec![format!(
+            "total_executor_run_time: {} -> {} ({:+.1}%)",
+            format_duration_ms(exec_run_delta.before),
+            format_duration_ms(exec_run_delta.after),
+            cost_rel * 100.0
+        )];
+        if let Some(nr) = volume_normalized_cost_rel {
+            details.push(format!("volume_normalized_cost: {:+.1}%", nr * 100.0));
+        }
+        tagged.push((
+            None,
+            Finding {
+                id: String::new(),
+                severity: if cost_rel >= 0.50 {
+                    Severity::Critical
+                } else {
+                    Severity::High
+                },
+                dimension: Dimension::Executor,
+                category: FindingCategory::CostRegression,
+                impact_ms: Some(exec_run_delta.abs_delta.round() as i64),
+                summary: format!(
+                    "Compute cost (executor core-time) increased by {:+.1}%",
+                    cost_rel * 100.0
+                ),
+                details,
+                linked_to: Vec::new(),
+            },
+        ));
+    }
+
     // Executor loss / resource shrinkage (only flag cores_delta when run did not speed up)
     let cores_regressed = executor_diff.cores_delta < 0 && wall_delta.abs_delta >= 0.0;
     if executor_diff.removed_delta > 0 || cores_regressed {
@@ -919,6 +1146,28 @@ fn build_findings(
     }
 
     findings
+}
+
+fn format_join_summary(before: &[String], after: &[String]) -> String {
+    let mut counts_a: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut counts_b: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut keys: BTreeSet<&str> = BTreeSet::new();
+    for j in before {
+        *counts_a.entry(j.as_str()).or_default() += 1;
+        keys.insert(j.as_str());
+    }
+    for j in after {
+        *counts_b.entry(j.as_str()).or_default() += 1;
+        keys.insert(j.as_str());
+    }
+    keys.into_iter()
+        .filter_map(|k| {
+            let a = counts_a.get(k).copied().unwrap_or(0);
+            let b = counts_b.get(k).copied().unwrap_or(0);
+            (a != b).then(|| format!("{k} {a} -> {b}"))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn rank_and_assign_ids(findings: &mut [Finding]) {

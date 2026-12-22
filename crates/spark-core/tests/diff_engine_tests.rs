@@ -10,8 +10,8 @@ use spark_core::ingest::{load_snapshot, parse_event_log_reader, save_snapshot};
 use spark_core::lz4block::{encode_lz4_block, encode_lz4_raw_block, Lz4BlockReader};
 use spark_core::metric::MetricId;
 use spark_core::model::{
-    AppMeta, AppSnapshot, Capabilities, DistSketch, ExecutorTimelineSummary, SqlExecutionRecord,
-    StageRecord,
+    AppMeta, AppSnapshot, Capabilities, DistSketch, ExecutorTimelineSummary, HostStageStats,
+    SqlExecutionRecord, StageRecord,
 };
 use spark_core::shs::{parse_shs_uri, redact_uri, snapshot_from_shs_json, validate_app_id};
 
@@ -59,6 +59,7 @@ fn make_stage(
         failure_reason: None,
         sql_execution_id: Some(1),
         metrics,
+        host_stats: BTreeMap::new(),
     }
 }
 
@@ -528,6 +529,86 @@ fn shs_json_normalization_skips_pending_maps_sql_and_sets_capabilities() {
     assert_eq!(snap.stages.len(), 1); // SKIPPED stage filtered out
     assert_eq!(snap.stages[0].sql_execution_id, Some(7)); // mapped via successJobIds -> job 10 -> stage 0
     assert_eq!(snap.sql_executions[0].join_strategies, vec!["BroadcastHashJoin"]);
+}
+
+#[test]
+fn straggler_host_cost_regression_new_stage_and_dag_disambiguation() {
+    // 1. Straggler host detection (healthy hosts 500ms vs sick host worker-bad 4000ms + fetch wait)
+    let mut base_s = make_stage(0, "shuffle_join", &["ShuffledRowRDD"], 10_000, &[500.0, 500.0, 500.0], 0.0, 1e8);
+    let mut cand_s = make_stage(0, "shuffle_join", &["ShuffledRowRDD"], 10_000, &[500.0, 500.0, 4000.0], 0.0, 1e8);
+    for (id, host) in [("1", "w1"), ("2", "w2"), ("3", "w3")] {
+        let hs = HostStageStats {
+            executor_id: id.into(),
+            host: host.into(),
+            tasks: 10,
+            failed_tasks: 0,
+            duration_sum_ms: 5_000.0,
+            duration_max_ms: 600.0,
+            fetch_wait_sum_ms: 100.0,
+            disk_spill_bytes: 0.0,
+        };
+        base_s.host_stats.insert(format!("{id}@{host}"), hs.clone());
+        cand_s.host_stats.insert(format!("{id}@{host}"), hs);
+    }
+    // Inject sick node 4@worker-bad in candidate
+    cand_s.host_stats.insert(
+        "4@worker-bad".into(),
+        HostStageStats {
+            executor_id: "4".into(),
+            host: "worker-bad".into(),
+            tasks: 4,
+            failed_tasks: 0,
+            duration_sum_ms: 16_000.0, // 4000ms mean vs 500ms median (8x)
+            duration_max_ms: 5_000.0,
+            fetch_wait_sum_ms: 5_000.0, // >50% of fetch wait on <35% of tasks
+            disk_spill_bytes: 0.0,
+        },
+    );
+
+    // 2. Flat wall-time (60s -> 60s) but 2x compute cost (ExecutorRunTimeMs 120s -> 240s)
+    let mut base_exec = DistSketch::new();
+    base_exec.add(120_000.0);
+    base_s.metrics.insert(MetricId::ExecutorRunTimeMs, base_exec);
+    let mut cand_exec = DistSketch::new();
+    cand_exec.add(240_000.0);
+    cand_s.metrics.insert(MetricId::ExecutorRunTimeMs, cand_exec);
+
+    // 3. New unmatched expensive candidate stage (15s)
+    let new_stage = make_stage(
+        99,
+        "extra_sort_stage",
+        &["MapPartitionsRDD"],
+        15_000,
+        &[1500.0, 1600.0],
+        0.0,
+        0.0,
+    );
+
+    let base_snap = make_snapshot("base", 60_000, vec![base_s]);
+    let cand_snap = make_snapshot("cand", 60_000, vec![cand_s, new_stage]);
+    let report = diff_snapshots(&base_snap, &cand_snap);
+
+    assert_eq!(report.summary.verdict, Verdict::Regression);
+    assert!(report.findings.iter().any(|f| f.category == FindingCategory::StragglerNode && f.summary.contains("4@worker-bad")));
+    assert!(report.findings.iter().any(|f| f.category == FindingCategory::CostRegression));
+    assert!(report.findings.iter().any(|f| f.category == FindingCategory::NewStage && f.summary.contains("extra_sort_stage")));
+
+    // Single-run analyze must also surface the straggler node
+    let single = analyze_snapshot(&cand_snap);
+    assert!(single.iter().any(|f| f.category == FindingCategory::StragglerNode));
+
+    // 4. DAG topological depth disambiguates identical-named stages even when reversed
+    let a0 = make_stage(0, "run at Job.scala:10", &["RDD"], 1000, &[100.0], 0.0, 0.0);
+    let mut a1 = make_stage(1, "run at Job.scala:10", &["RDD"], 2000, &[200.0], 0.0, 0.0);
+    a1.parent_ids = vec![0];
+    let mut b_deep = make_stage(10, "run at Job.scala:10", &["RDD"], 2000, &[200.0], 0.0, 0.0);
+    b_deep.parent_ids = vec![11];
+    let b_root = make_stage(11, "run at Job.scala:10", &["RDD"], 1000, &[100.0], 0.0, 0.0);
+    let align = align_stages(&[a0, a1], &[b_deep, b_root]);
+    assert_eq!(align.matched.len(), 2);
+    // a0 (root, idx 0) must match b_root (idx 1); a1 (depth 1, idx 1) must match b_deep (idx 0)
+    assert!(align.matched.iter().any(|m| m.baseline_idx == 0 && m.candidate_idx == 1));
+    assert!(align.matched.iter().any(|m| m.baseline_idx == 1 && m.candidate_idx == 0));
 }
 
 #[test]

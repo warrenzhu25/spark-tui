@@ -4,7 +4,7 @@
 //! Alignment uses ID-independent structural fingerprints first, then falls back to weighted
 //! multi-signal bipartite matching so `diff(A, B)` is invariant to stage-ID renumbering.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -57,8 +57,50 @@ pub fn normalize_signature(raw: &str) -> String {
     out.trim().to_string()
 }
 
-/// Compute an ID-independent structural fingerprint for a stage.
-pub fn stage_fingerprint(stage: &StageRecord) -> String {
+/// Compute DAG topological depth for each stage (root stages have depth 0; cycle-safe).
+fn compute_dag_depths(stages: &[StageRecord]) -> HashMap<u64, u32> {
+    let by_id: HashMap<u64, &StageRecord> = stages.iter().map(|s| (s.stage_id, s)).collect();
+    let mut memo: HashMap<u64, u32> = HashMap::new();
+    let mut active: HashSet<u64> = HashSet::new();
+    for s in stages {
+        if memo.contains_key(&s.stage_id) {
+            continue;
+        }
+        let mut stack: Vec<(u64, bool)> = vec![(s.stage_id, false)];
+        while let Some((id, expanded)) = stack.pop() {
+            if memo.contains_key(&id) {
+                continue;
+            }
+            let Some(st) = by_id.get(&id) else { continue };
+            if expanded {
+                active.remove(&id);
+                let depth = st
+                    .parent_ids
+                    .iter()
+                    .filter_map(|pid| memo.get(pid).copied())
+                    .max()
+                    .map(|d| d + 1)
+                    .unwrap_or(0);
+                memo.insert(id, depth);
+            } else if active.insert(id) {
+                stack.push((id, true));
+                for &pid in &st.parent_ids {
+                    if pid != id
+                        && by_id.contains_key(&pid)
+                        && !memo.contains_key(&pid)
+                        && !active.contains(&pid)
+                    {
+                        stack.push((pid, false));
+                    }
+                }
+            }
+        }
+    }
+    memo
+}
+
+/// Compute an ID-independent structural fingerprint for a stage (including DAG depth for disambiguation).
+pub fn stage_fingerprint_with_depth(stage: &StageRecord, depth: u32) -> String {
     let norm_name = normalize_signature(&stage.name);
     let mut rdds: Vec<String> = stage
         .rdd_names
@@ -68,7 +110,12 @@ pub fn stage_fingerprint(stage: &StageRecord) -> String {
         .collect();
     rdds.sort();
     rdds.dedup();
-    format!("{norm_name}|{}", rdds.join(","))
+    format!("{norm_name}|{}|d{depth}|p{}", rdds.join(","), stage.parent_ids.len())
+}
+
+/// Compute an ID-independent structural fingerprint for a stage.
+pub fn stage_fingerprint(stage: &StageRecord) -> String {
+    stage_fingerprint_with_depth(stage, 0)
 }
 
 fn token_set(s: &str) -> HashSet<String> {
@@ -104,15 +151,17 @@ fn size_similarity(a: f64, b: f64) -> f32 {
 struct StageFeatures {
     name_tokens: HashSet<String>,
     rdd_tokens: HashSet<String>,
+    dag_depth: u32,
     num_tasks: f64,
     io_bytes: f64,
 }
 
 impl StageFeatures {
-    fn from_stage(s: &StageRecord) -> Self {
+    fn from_stage(s: &StageRecord, dag_depth: u32) -> Self {
         Self {
             name_tokens: token_set(&s.name),
             rdd_tokens: s.rdd_names.iter().flat_map(|r| token_set(r)).collect(),
+            dag_depth,
             num_tasks: s.num_tasks as f64,
             io_bytes: s.metric_sum(MetricId::InputBytes) + s.metric_sum(MetricId::ShuffleReadBytes),
         }
@@ -124,15 +173,18 @@ impl StageFeatures {
         if name_sim == 0.0 && rdd_sim == 0.0 {
             return 0.0;
         }
+        let depth_diff = self.dag_depth.abs_diff(other.dag_depth) as f32;
+        let depth_sim = 1.0 / (1.0 + depth_diff);
         let tasks_sim = size_similarity(self.num_tasks, other.num_tasks);
         let input_sim = size_similarity(self.io_bytes, other.io_bytes);
-        (0.45 * name_sim + 0.35 * rdd_sim + 0.10 * tasks_sim + 0.10 * input_sim).clamp(0.0, 1.0)
+        (0.40 * name_sim + 0.30 * rdd_sim + 0.15 * depth_sim + 0.08 * tasks_sim + 0.07 * input_sim)
+            .clamp(0.0, 1.0)
     }
 }
 
 /// Multi-signal similarity in `[0.0, 1.0]` between two stages (independent of `stage_id`).
 pub fn stage_similarity(a: &StageRecord, b: &StageRecord) -> f32 {
-    StageFeatures::from_stage(a).similarity(&StageFeatures::from_stage(b))
+    StageFeatures::from_stage(a, 0).similarity(&StageFeatures::from_stage(b, 0))
 }
 
 /// Align stages between baseline `a` and candidate `b` without relying on `stage_id`.
@@ -140,19 +192,23 @@ pub fn align_stages(a: &[StageRecord], b: &[StageRecord]) -> Alignment {
     let mut matched = Vec::new();
     let mut used_a = vec![false; a.len()];
     let mut used_b = vec![false; b.len()];
+    let depths_a = compute_dag_depths(a);
+    let depths_b = compute_dag_depths(b);
 
-    // Pass 1: exact structural fingerprint match (paired in order of appearance within each group).
+    // Pass 1: exact structural fingerprint + DAG depth match (disambiguates identical-name stages).
     let mut groups_a: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut groups_b: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, s) in a.iter().enumerate() {
-        let fp = stage_fingerprint(s);
-        if !fp.trim_matches('|').is_empty() {
+        let d = depths_a.get(&s.stage_id).copied().unwrap_or(0);
+        if !normalize_signature(&s.name).is_empty() || !s.rdd_names.is_empty() {
+            let fp = stage_fingerprint_with_depth(s, d);
             groups_a.entry(fp).or_default().push(i);
         }
     }
     for (j, s) in b.iter().enumerate() {
-        let fp = stage_fingerprint(s);
-        if !fp.trim_matches('|').is_empty() {
+        let d = depths_b.get(&s.stage_id).copied().unwrap_or(0);
+        if !normalize_signature(&s.name).is_empty() || !s.rdd_names.is_empty() {
+            let fp = stage_fingerprint_with_depth(s, d);
             groups_b.entry(fp).or_default().push(j);
         }
     }
@@ -176,12 +232,20 @@ pub fn align_stages(a: &[StageRecord], b: &[StageRecord]) -> Alignment {
     let feats_a: Vec<Option<StageFeatures>> = a
         .iter()
         .enumerate()
-        .map(|(i, s)| (!used_a[i]).then(|| StageFeatures::from_stage(s)))
+        .map(|(i, s)| {
+            (!used_a[i]).then(|| {
+                StageFeatures::from_stage(s, depths_a.get(&s.stage_id).copied().unwrap_or(0))
+            })
+        })
         .collect();
     let feats_b: Vec<Option<StageFeatures>> = b
         .iter()
         .enumerate()
-        .map(|(j, s)| (!used_b[j]).then(|| StageFeatures::from_stage(s)))
+        .map(|(j, s)| {
+            (!used_b[j]).then(|| {
+                StageFeatures::from_stage(s, depths_b.get(&s.stage_id).copied().unwrap_or(0))
+            })
+        })
         .collect();
 
     let mut candidates: Vec<(f32, usize, usize)> = Vec::new();
