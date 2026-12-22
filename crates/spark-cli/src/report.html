@@ -6,96 +6,193 @@
 <title>Spark Diff Report</title>
 <style>
   :root {
-    --bg: #0d1117; --panel: #161b22; --border: #30363d; --text: #e6edf3; --muted: #8b949e;
-    --red: #f85149; --amber: #d29922; --green: #3fb950; --blue: #58a6ff; --purple: #bc8cff;
+    --bg: #0b0f17; --surface: #111827; --surface2: #1a2234; --border: #263147;
+    --text: #f3f4f6; --muted: #94a3b8;
+    --base: #60a5fa; --cand: #f97316; --red: #ef4444; --amber: #f59e0b;
+    --green: #22c55e; --purple: #a78bfa; --cyan: #22d3ee;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-         background: var(--bg); color: var(--text); line-height: 1.5; padding: 24px; }
-  .wrap { max-width: 1280px; margin: 0 auto; }
-  h1, h2 { margin: 0 0 12px; font-weight: 600; }
-  h1 { font-size: 22px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-  h2 { font-size: 16px; margin-top: 28px; color: var(--text); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
-  .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; text-transform: uppercase; }
-  .b-regression, .b-critical { background: rgba(248,81,73,.18); color: var(--red); border: 1px solid rgba(248,81,73,.4); }
-  .b-high { background: rgba(248,81,73,.12); color: #ff7b72; border: 1px solid rgba(248,81,73,.3); }
-  .b-warn, .b-volume_growth { background: rgba(210,153,34,.18); color: var(--amber); border: 1px solid rgba(210,153,34,.4); }
-  .b-improved { background: rgba(63,185,80,.18); color: var(--green); border: 1px solid rgba(63,185,80,.4); }
-  .b-unchanged, .b-info { background: rgba(88,166,255,.15); color: var(--blue); border: 1px solid rgba(88,166,255,.35); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 16px 0; }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
-  .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
-  .v { font-size: 18px; font-weight: 600; margin-top: 4px; }
-  .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  .meta { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
-  .meta code { color: var(--text); background: var(--panel); padding: 2px 6px; border-radius: 4px; }
-  .finding { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; }
-  .finding.highlight { border-color: var(--blue); box-shadow: 0 0 0 2px rgba(88,166,255,.25); }
-  .f-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; cursor: pointer; }
-  .f-id { font-family: ui-monospace, monospace; font-weight: 700; color: var(--blue); }
-  .f-sum { font-weight: 500; flex: 1; }
-  .f-details { margin: 8px 0 0 28px; padding: 0; list-style: disc; font-size: 13px; color: #c9d1d9; }
-  .f-links { margin: 6px 0 0 28px; font-size: 12px; color: var(--muted); }
-  .link-pill { cursor: pointer; color: var(--purple); background: rgba(188,140,255,.12); border: 1px solid rgba(188,140,255,.35);
-               border-radius: 4px; padding: 1px 6px; margin-right: 4px; font-family: ui-monospace, monospace; }
-  .controls { display: flex; gap: 10px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
-  input[type=search] { background: var(--panel); border: 1px solid var(--border); color: var(--text);
-                       padding: 6px 10px; border-radius: 6px; min-width: 240px; font-size: 13px; }
-  label.toggle { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; cursor: pointer; }
-  .tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
-  th { background: #1c2128; color: var(--muted); font-weight: 600; cursor: pointer; user-select: none; }
-  th:hover { color: var(--text); }
+  body { margin: 0; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--text); line-height: 1.45; }
+  .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 14px 24px;
+            display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 700; }
+  .run-pills { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .pill { background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; color: var(--text); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+  .dot-base { background: var(--base); } .dot-cand { background: var(--cand); }
+
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 20px 24px 48px; }
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+  .b-regression, .b-critical { background: rgba(239,68,68,.18); color: #f87171; border: 1px solid rgba(239,68,68,.4); }
+  .b-high { background: rgba(249,115,22,.18); color: #fb923c; border: 1px solid rgba(249,115,22,.4); }
+  .b-warn, .b-volume_growth { background: rgba(245,158,11,.18); color: #fbbf24; border: 1px solid rgba(245,158,11,.4); }
+  .b-improved { background: rgba(34,197,94,.18); color: #4ade80; border: 1px solid rgba(34,197,94,.4); }
+  .b-unchanged, .b-info { background: rgba(96,165,250,.15); color: #93c5fd; border: 1px solid rgba(96,165,250,.35); }
+
+  /* KPI Row */
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .kpi-title { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; display: flex; justify-content: space-between; }
+  .kpi-val { font-size: 20px; font-weight: 700; margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
+  .kpi-sub { font-size: 12px; color: var(--muted); }
+  .mini-bars { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .mbar-row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+  .mbar-track { flex: 1; height: 6px; background: var(--surface2); border-radius: 999px; overflow: hidden; }
+  .mbar-fill { height: 100%; border-radius: 999px; }
+
+  /* Charts Row (DataFlint-inspired visual overview) */
+  .charts-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; margin-bottom: 22px; }
+  @media (max-width: 900px) { .charts-grid { grid-template-columns: 1fr; } }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .panel-h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 10px; flex-wrap: wrap; }
+  .panel-title { font-size: 14px; font-weight: 600; }
+  .legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+
+  /* Bar Chart */
+  .bar-chart { display: flex; flex-direction: column; gap: 10px; }
+  .bc-item { display: grid; grid-template-columns: 115px 1fr 78px; align-items: center; gap: 10px; font-size: 12px; }
+  .bc-label { color: var(--text); font-family: ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bc-bars { display: flex; flex-direction: column; gap: 3px; }
+  .bc-bar { height: 8px; border-radius: 4px; min-width: 2px; transition: width .2s; }
+  .bc-delta { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  /* Donut Chart */
+  .donut-wrap { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; justify-content: center; }
+  .donut-legend { display: flex; flex-direction: column; gap: 7px; font-size: 12px; min-width: 170px; }
+  .dl-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .dl-left { display: flex; align-items: center; gap: 6px; color: var(--text); }
+  .dl-val { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  /* Sections & Tables */
+  .sec-head { display: flex; align-items: center; justify-content: space-between; margin: 22px 0 10px; flex-wrap: wrap; gap: 10px; }
+  .sec-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  input[type=search] { background: var(--surface); border: 1px solid var(--border); color: var(--text);
+                       padding: 5px 10px; border-radius: 6px; min-width: 210px; font-size: 12px; }
+  label.toggle { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  .tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { padding: 9px 11px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+  th { background: var(--surface2); color: var(--muted); font-weight: 600; white-space: nowrap; user-select: none; }
+  th.sortable { cursor: pointer; } th.sortable:hover { color: var(--text); }
   tr:last-child td { border-bottom: none; }
-  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-  .pos { color: var(--red); } .neg { color: var(--green); }
-  .cp-tag { color: var(--amber); font-weight: 600; }
-  .empty { padding: 16px; color: var(--muted); font-size: 13px; }
+  tr.f-row:hover { background: rgba(96,165,250,.05); }
+  tr.f-row.highlight { background: rgba(96,165,250,.14); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .pos { color: #f87171; } .neg { color: #4ade80; } .mono { font-family: ui-monospace, monospace; }
+  .cp-tag { color: var(--amber); font-weight: 700; font-size: 11px; }
+  .link-pill { cursor: pointer; color: var(--purple); background: rgba(167,139,250,.14); border: 1px solid rgba(167,139,250,.35);
+               border-radius: 4px; padding: 1px 6px; margin-right: 4px; font-family: ui-monospace, monospace; font-size: 11px; display: inline-block; }
+  .diff-chip { display: inline-block; background: var(--surface2); border: 1px solid var(--border); border-radius: 4px;
+               padding: 2px 6px; margin: 2px 4px 2px 0; font-size: 11.5px; color: #cbd5e1; }
+  details.fold { margin-top: 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+  details.fold summary { padding: 12px 16px; cursor: pointer; font-weight: 600; font-size: 14px; list-style: none;
+                         display: flex; justify-content: space-between; align-items: center; }
+  details.fold summary::-webkit-details-marker { display: none; }
+  .fold-body { padding: 0 16px 16px; }
+  .empty { padding: 16px; color: var(--muted); font-size: 13px; text-align: center; }
 </style>
 </head>
 <body>
+<div class="topbar">
+  <div class="brand">
+    <span>Spark Diff</span>
+    <span id="verdict-badge" class="badge"></span>
+    <span id="cross-badge"></span>
+  </div>
+  <div id="run-pills" class="run-pills"></div>
+</div>
+
 <div class="wrap">
-  <h1>Spark Diff Report <span id="verdict-badge" class="badge"></span></h1>
-  <div id="meta-line" class="meta"></div>
-  <div id="kpi-grid" class="grid"></div>
+  <div id="kpi-grid" class="kpi-grid"></div>
 
-  <h2>Ranked Causal Findings (<span id="f-count">0</span>)</h2>
-  <div id="findings"></div>
+  <div class="charts-grid">
+    <div class="panel">
+      <div class="panel-h">
+        <div class="panel-title">Top Changed Stages — Wall Time (A vs B)</div>
+        <div class="legend">
+          <span><span class="dot dot-base"></span>Baseline</span>
+          <span><span class="dot dot-cand"></span>Candidate</span>
+        </div>
+      </div>
+      <div id="stage-bar-chart" class="bar-chart"></div>
+    </div>
 
-  <h2>Aligned Stage Comparison (<span id="s-count">0</span>)</h2>
-  <div class="controls">
-    <input id="stage-filter" type="search" placeholder="Filter stages by name or ID..." />
-    <label class="toggle"><input id="cp-only" type="checkbox" /> Critical path only</label>
+    <div class="panel">
+      <div class="panel-h">
+        <div class="panel-title">Candidate Time &amp; Regression Breakdown</div>
+      </div>
+      <div id="donut-panel" class="donut-wrap"></div>
+    </div>
+  </div>
+
+  <div class="sec-head">
+    <h2>Findings Table — Side-by-Side Comparison (<span id="f-count">0</span>)</h2>
+    <div class="controls">
+      <input id="finding-filter" type="search" placeholder="Filter findings..." />
+    </div>
   </div>
   <div class="tbl-wrap">
-    <table id="stage-table">
+    <table id="findings-table">
       <thead>
         <tr>
-          <th data-col="id">Stage A &rarr; B</th>
-          <th data-col="name">Stage Name</th>
-          <th data-col="cp">CP</th>
-          <th class="num" data-col="wall_before">Wall Before</th>
-          <th class="num" data-col="wall_after">Wall After</th>
-          <th class="num" data-col="wall_delta">&Delta; Wall</th>
-          <th class="num" data-col="skew">Skew (max/p50)</th>
-          <th class="num" data-col="spill">Disk Spill</th>
-          <th class="num" data-col="fail">Failures</th>
+          <th>ID</th>
+          <th>Severity</th>
+          <th>Type</th>
+          <th>Baseline (Left)</th>
+          <th>Candidate (Right)</th>
+          <th class="num">Impact</th>
+          <th>Key Diffs</th>
+          <th>Links</th>
         </tr>
       </thead>
       <tbody></tbody>
     </table>
   </div>
 
-  <h2>SQL Plan &amp; Native Accelerator Diffs (<span id="p-count">0</span>)</h2>
-  <div class="tbl-wrap" id="plan-wrap"></div>
-
-  <h2>Spark Config Diffs (<span id="c-count">0</span>)</h2>
-  <div class="controls">
-    <input id="cfg-filter" type="search" placeholder="Filter config keys..." />
-    <label class="toggle"><input id="perf-only" type="checkbox" checked /> Performance-relevant only</label>
+  <div class="sec-head">
+    <h2>Aligned Stages (<span id="s-shown">0</span> / <span id="s-total">0</span>)</h2>
+    <div class="controls">
+      <label class="toggle"><input id="changed-only" type="checkbox" checked /> Changed stages only (top diff)</label>
+      <label class="toggle"><input id="cp-only" type="checkbox" /> Critical path only</label>
+      <input id="stage-filter" type="search" placeholder="Filter stage ID or name..." />
+    </div>
   </div>
-  <div class="tbl-wrap" id="cfg-wrap"></div>
+  <div class="tbl-wrap">
+    <table id="stage-table">
+      <thead>
+        <tr>
+          <th class="sortable" data-col="id">Stage A &rarr; B</th>
+          <th class="sortable" data-col="name">Stage Name</th>
+          <th class="sortable" data-col="cp">CP</th>
+          <th class="sortable num" data-col="wall_before">Wall A</th>
+          <th class="sortable num" data-col="wall_after">Wall B</th>
+          <th class="sortable num" data-col="wall_delta">&Delta; Wall</th>
+          <th class="sortable num" data-col="skew">Skew (max/p50)</th>
+          <th class="sortable num" data-col="spill">Disk Spill</th>
+          <th class="sortable num" data-col="fail">Fail</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <details class="fold" id="plan-fold" open>
+    <summary>SQL Physical Plan &amp; Native Accelerator Diffs (<span id="p-count">0</span>) <span style="color:var(--muted);font-size:12px">click to toggle</span></summary>
+    <div class="fold-body"><div class="tbl-wrap" id="plan-wrap"></div></div>
+  </details>
+
+  <details class="fold" id="cfg-fold">
+    <summary>Spark Config Diffs (<span id="c-count">0</span>) <span style="color:var(--muted);font-size:12px">click to toggle</span></summary>
+    <div class="fold-body">
+      <div class="controls" style="margin-bottom:10px">
+        <label class="toggle"><input id="perf-only" type="checkbox" checked /> Performance-relevant only</label>
+        <input id="cfg-filter" type="search" placeholder="Filter config keys..." />
+      </div>
+      <div class="tbl-wrap" id="cfg-wrap"></div>
+    </div>
+  </details>
 </div>
 
 <script id="report-data" type="application/json">__DIFF_REPORT_JSON__</script>
@@ -119,61 +216,157 @@ const fmtBytes = b => {
 const fmtPct = r => r == null ? "n/a" : `${r >= 0 ? "+" : ""}${(r*100).toFixed(1)}%`;
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
-// Header & KPIs
+// 1. Topbar
 const vb = document.getElementById("verdict-badge");
 vb.textContent = R.summary.verdict;
 vb.className = "badge b-" + R.summary.verdict;
-document.getElementById("meta-line").innerHTML =
-  `Baseline: <code>${esc(R.baseline.app_id)}</code> (${esc(R.baseline.app_name)}, ${esc(R.baseline.engine)}) &nbsp;&rarr;&nbsp; ` +
-  `Candidate: <code>${esc(R.candidate.app_id)}</code> (${esc(R.candidate.app_name)}, ${esc(R.candidate.engine)})` +
-  (R.summary.cross_engine ? ` &nbsp;<span class="badge b-info">Cross-Engine Mode</span>` : "");
+if (R.summary.cross_engine) {
+  document.getElementById("cross-badge").innerHTML = `<span class="badge b-info">Cross-Engine</span>`;
+}
+document.getElementById("run-pills").innerHTML =
+  `<span class="pill"><span class="dot dot-base"></span><b>A:</b> ${esc(R.baseline.app_name)} (${esc(R.baseline.engine)})</span>` +
+  `<span>&rarr;</span>` +
+  `<span class="pill"><span class="dot dot-cand"></span><b>B:</b> ${esc(R.candidate.app_name)} (${esc(R.candidate.engine)})</span>`;
 
+// 2. KPI Cards with mini A vs B visual bars
 const s = R.summary;
 const cost = s.total_executor_run_time;
-const kpis = [
-  { k: "Wall Time", v: `${fmtDur(s.wall_time.before)} → ${fmtDur(s.wall_time.after)}`, sub: `${fmtPct(s.wall_time.rel_delta)} (Norm: ${fmtPct(s.volume_normalized_wall_rel)})` },
-  { k: "Core-Time Cost", v: cost ? `${fmtDur(cost.before)} → ${fmtDur(cost.after)}` : "n/a", sub: cost ? `${fmtPct(cost.rel_delta)} (Norm: ${fmtPct(s.volume_normalized_cost_rel)})` : "" },
-  { k: "Disk Spill", v: `${fmtBytes(s.total_disk_spill.before)} → ${fmtBytes(s.total_disk_spill.after)}`, sub: `Shuffle Write: ${fmtBytes(s.total_shuffle_write.before)} → ${fmtBytes(s.total_shuffle_write.after)}` },
-  { k: "Stages Aligned", v: `${s.matched_stages} matched`, sub: `${s.only_baseline_stages} only-base · ${s.only_candidate_stages} only-cand` },
+const kpiSpec = [
+  { title: "Wall Time", a: s.wall_time.before, b: s.wall_time.after, fmt: fmtDur, delta: fmtPct(s.wall_time.rel_delta), sub: `Vol-Norm: ${fmtPct(s.volume_normalized_wall_rel)}`, reg: s.wall_time.abs_delta > 0 },
+  { title: "Core-Time Cost", a: cost ? cost.before : 0, b: cost ? cost.after : 0, fmt: fmtDur, delta: cost ? fmtPct(cost.rel_delta) : "n/a", sub: `Norm-Cost: ${fmtPct(s.volume_normalized_cost_rel)}`, reg: cost && cost.abs_delta > 0 },
+  { title: "Disk Spill", a: s.total_disk_spill.before, b: s.total_disk_spill.after, fmt: fmtBytes, delta: `${s.total_disk_spill.abs_delta >= 0 ? "+" : ""}${fmtBytes(s.total_disk_spill.abs_delta)}`, sub: `GC: ${fmtDur(s.total_gc_time.before)} → ${fmtDur(s.total_gc_time.after)}`, reg: s.total_disk_spill.abs_delta > 0 },
+  { title: "Shuffle Write", a: s.total_shuffle_write.before, b: s.total_shuffle_write.after, fmt: fmtBytes, delta: fmtPct(s.total_shuffle_write.rel_delta), sub: `Stages: ${s.matched_stages} matched · +${s.only_candidate_stages} new`, reg: s.total_shuffle_write.abs_delta > 0 },
 ];
-document.getElementById("kpi-grid").innerHTML = kpis.map(x =>
-  `<div class="card"><div class="k">${esc(x.k)}</div><div class="v">${esc(x.v)}</div><div class="sub">${esc(x.sub)}</div></div>`
-).join("");
+document.getElementById("kpi-grid").innerHTML = kpiSpec.map(k => {
+  const mx = Math.max(k.a || 0, k.b || 0, 1);
+  const wa = Math.max(2, Math.round(((k.a || 0) / mx) * 100));
+  const wb = Math.max(2, Math.round(((k.b || 0) / mx) * 100));
+  return `<div class="kpi">
+    <div class="kpi-title"><span>${esc(k.title)}</span><span class="${k.reg ? "pos" : "neg"}">${esc(k.delta)}</span></div>
+    <div class="kpi-val">${esc(k.fmt(k.b))}</div>
+    <div class="kpi-sub">Baseline: ${esc(k.fmt(k.a))} &middot; ${esc(k.sub)}</div>
+    <div class="mini-bars">
+      <div class="mbar-row"><span style="width:12px">A</span><div class="mbar-track"><div class="mbar-fill" style="width:${wa}%;background:var(--base)"></div></div></div>
+      <div class="mbar-row"><span style="width:12px">B</span><div class="mbar-track"><div class="mbar-fill" style="width:${wb}%;background:var(--cand)"></div></div></div>
+    </div>
+  </div>`;
+}).join("");
 
-// Findings
-document.getElementById("f-count").textContent = R.findings.length;
-const fEl = document.getElementById("findings");
-if (!R.findings.length) {
-  fEl.innerHTML = `<div class="card empty">No significant regressions or performance findings detected.</div>`;
-} else {
-  fEl.innerHTML = R.findings.map(f => {
-    const links = (f.linked_to || []).map(id => `<span class="link-pill" onclick="jumpFinding('${esc(id)}')">${esc(id)}</span>`).join("");
-    return `<div class="finding" id="finding-${esc(f.id)}">
-      <div class="f-head">
-        <span class="f-id">${esc(f.id)}</span>
-        <span class="badge b-${esc(f.severity)}">${esc(f.severity)}</span>
-        <span class="badge b-info">${esc(f.dimension)}/${esc(f.category)}</span>
-        ${f.impact_ms != null ? `<span class="${f.impact_ms > 0 ? "pos" : "neg"}">${f.impact_ms > 0 ? "+" : ""}${fmtDur(f.impact_ms)}</span>` : ""}
-        <span class="f-sum">${esc(f.summary)}</span>
+// 3. Visual Chart 1: Top 8 Changed Stages Grouped Bar Chart (including NewStage findings)
+const barItems = R.stage_diffs
+  .filter(st => Math.abs(st.wall_time_delta.abs_delta) >= 200)
+  .map(st => ({
+    label: `S${st.baseline_stage_id}→S${st.candidate_stage_id}`,
+    a: st.wall_time_delta.before,
+    b: st.wall_time_delta.after,
+    delta: st.wall_time_delta.abs_delta,
+  }));
+R.findings.filter(f => f.category === "new_stage").forEach(f => {
+  const m = f.summary.match(/Stage (\d+)/);
+  barItems.push({ label: `NEW S${m ? m[1] : "?"}`, a: 0, b: Math.max(0, f.impact_ms || 0), delta: f.impact_ms || 0 });
+});
+barItems.sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta));
+const topBars = barItems.slice(0, 8);
+const maxBar = Math.max(...topBars.flatMap(x => [x.a, x.b]), 1);
+document.getElementById("stage-bar-chart").innerHTML = topBars.length
+  ? topBars.map(x => `<div class="bc-item">
+      <div class="bc-label" title="${esc(x.label)}">${esc(x.label)}</div>
+      <div class="bc-bars">
+        <div class="bc-bar" style="width:${Math.max(1, (x.a/maxBar)*100).toFixed(1)}%;background:var(--base)" title="Baseline: ${fmtDur(x.a)}"></div>
+        <div class="bc-bar" style="width:${Math.max(1, (x.b/maxBar)*100).toFixed(1)}%;background:var(--cand)" title="Candidate: ${fmtDur(x.b)}"></div>
       </div>
-      ${f.details?.length ? `<ul class="f-details">${f.details.map(d => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}
-      ${links ? `<div class="f-links">Linked causes: ${links}</div>` : ""}
-    </div>`;
+      <div class="bc-delta ${x.delta > 0 ? "pos" : "neg"}">${x.delta > 0 ? "+" : ""}${fmtDur(x.delta)}</div>
+    </div>`).join("")
+  : `<div class="empty">No significant stage wall-time changes.</div>`;
+
+// 4. Visual Chart 2: Pure SVG Donut Chart — Finding Category Breakdown (or Candidate Stage Time Share)
+const catColors = {
+  stage_regression: "#ef4444", new_stage: "#f97316", plan_regression: "#a78bfa",
+  native_fallback: "#ec4899", skew: "#eab308", spill: "#f59e0b", gc_pressure: "#22d3ee",
+  straggler_node: "#fb7185", cost_regression: "#f43f5e", config_change: "#60a5fa",
+  executor_loss: "#dc2626", task_failures: "#b91c1c"
+};
+const slicesMap = new Map();
+R.findings.forEach(f => {
+  const w = Math.max(1, Math.abs(f.impact_ms || 1000));
+  slicesMap.set(f.category, (slicesMap.get(f.category) || 0) + w);
+});
+const slices = [...slicesMap.entries()].map(([k, v]) => ({ label: k.replace(/_/g, " "), key: k, val: v, color: catColors[k] || "#94a3b8" }));
+const totalSlice = slices.reduce((acc, x) => acc + x.val, 0);
+const donutEl = document.getElementById("donut-panel");
+if (!slices.length) {
+  donutEl.innerHTML = `<div class="empty">No regression categories to chart.</div>`;
+} else {
+  const radius = 58, circ = 2 * Math.PI * radius;
+  let offset = 0;
+  const arcs = slices.map(sl => {
+    const frac = sl.val / totalSlice;
+    const len = frac * circ;
+    const seg = `<circle cx="76" cy="76" r="${radius}" fill="none" stroke="${sl.color}" stroke-width="20" stroke-dasharray="${len.toFixed(2)} ${(circ - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" />`;
+    offset += len;
+    return seg;
   }).join("");
+  donutEl.innerHTML = `
+    <svg width="152" height="152" viewBox="0 0 152 152" style="transform:rotate(-90deg)">
+      <circle cx="76" cy="76" r="${radius}" fill="none" stroke="var(--surface2)" stroke-width="20" />
+      ${arcs}
+    </svg>
+    <div class="donut-legend">
+      ${slices.map(sl => `<div class="dl-row">
+        <span class="dl-left"><span class="dot" style="background:${sl.color}"></span>${esc(sl.label)}</span>
+        <span class="dl-val">${((sl.val / totalSlice) * 100).toFixed(0)}%</span>
+      </div>`).join("")}
+    </div>`;
+}
+
+// 5. Findings as a structured Side-by-Side Table (Left = Baseline, Right = Candidate)
+function parseLeftRight(f) {
+  let m = f.summary.match(/Stage (\d+) -> (\d+)/);
+  if (m) return { left: `Stage ${m[1]}`, right: `Stage ${m[2]}` };
+  m = f.summary.match(/New unmatched Stage (\d+)/);
+  if (m) return { left: "— (absent)", right: `Stage ${m[1]} (new)` };
+  m = f.summary.match(/SQL #(\d+) -> #(\d+)/);
+  if (m) return { left: `SQL #${m[1]}`, right: `SQL #${m[2]}` };
+  if (f.dimension === "config") return { left: "Baseline Conf", right: "Candidate Conf" };
+  return { left: R.baseline.app_id, right: R.candidate.app_id };
+}
+function renderFindings() {
+  const q = document.getElementById("finding-filter").value.toLowerCase();
+  const list = R.findings.filter(f => !q || f.summary.toLowerCase().includes(q) || f.category.includes(q) || (f.details || []).some(d => d.toLowerCase().includes(q)));
+  document.getElementById("f-count").textContent = list.length;
+  const tb = document.querySelector("#findings-table tbody");
+  tb.innerHTML = list.length ? list.map(f => {
+    const lr = parseLeftRight(f);
+    const chips = (f.details || []).map(d => `<span class="diff-chip">${esc(d)}</span>`).join("");
+    const links = (f.linked_to || []).map(id => `<span class="link-pill" onclick="jumpFinding('${esc(id)}')">${esc(id)}</span>`).join("");
+    return `<tr class="f-row" id="finding-${esc(f.id)}">
+      <td class="mono" style="color:var(--base);font-weight:700">${esc(f.id)}</td>
+      <td><span class="badge b-${esc(f.severity)}">${esc(f.severity)}</span></td>
+      <td class="mono">${esc(f.category)}</td>
+      <td class="mono">${esc(lr.left)}</td>
+      <td class="mono">${esc(lr.right)}</td>
+      <td class="num ${f.impact_ms > 0 ? "pos" : f.impact_ms < 0 ? "neg" : ""}">${f.impact_ms != null ? `${f.impact_ms > 0 ? "+" : ""}${fmtDur(f.impact_ms)}` : "—"}</td>
+      <td>${chips || esc(f.summary)}</td>
+      <td>${links || "—"}</td>
+    </tr>`;
+  }).join("") : `<tr><td colspan="8" class="empty">No matching findings.</td></tr>`;
 }
 window.jumpFinding = id => {
-  document.querySelectorAll(".finding.highlight").forEach(e => e.classList.remove("highlight"));
+  document.querySelectorAll("tr.f-row.highlight").forEach(e => e.classList.remove("highlight"));
   const el = document.getElementById("finding-" + id);
   if (el) { el.classList.add("highlight"); el.scrollIntoView({ behavior: "smooth", block: "center" }); }
 };
+document.getElementById("finding-filter").addEventListener("input", renderFindings);
+renderFindings();
 
-// Stages table with sorting & filtering
+// 6. Aligned Stages Table — Defaults to CHANGED stages only (hides identical stages!)
 const stageRows = R.stage_diffs.map(st => {
   const dur = (st.metrics || []).find(m => m.metric === "task_duration_ms");
   const sp = (st.metrics || []).find(m => m.metric === "disk_spill_bytes");
+  const changed = st.wall_time_delta.significant || (st.metrics && st.metrics.length > 0) || st.failed_tasks_after !== st.failed_tasks_before;
   return {
     id: st.candidate_stage_id, idLabel: `${st.baseline_stage_id} → ${st.candidate_stage_id}`,
-    name: st.name, cp: st.on_critical_path ? 1 : 0, cpPct: st.critical_path_share_pct,
+    name: st.name, cp: st.on_critical_path ? 1 : 0, cpPct: st.critical_path_share_pct, changed,
     wall_before: st.wall_time_delta.before, wall_after: st.wall_time_delta.after,
     wall_delta: st.wall_time_delta.abs_delta, skew: dur ? dur.skew_after : 1.0,
     skewLabel: dur ? `${dur.skew_before.toFixed(1)}x → ${dur.skew_after.toFixed(1)}x` : "-",
@@ -181,66 +374,66 @@ const stageRows = R.stage_diffs.map(st => {
     fail: st.failed_tasks_after - st.failed_tasks_before, failLabel: `${st.failed_tasks_before} → ${st.failed_tasks_after}`,
   };
 });
-document.getElementById("s-count").textContent = stageRows.length;
+document.getElementById("s-total").textContent = stageRows.length;
 let sortCol = "wall_delta", sortAsc = false;
 function renderStages() {
   const q = document.getElementById("stage-filter").value.toLowerCase();
   const cpOnly = document.getElementById("cp-only").checked;
-  const rows = stageRows.filter(r => (!cpOnly || r.cp) && (!q || r.name.toLowerCase().includes(q) || r.idLabel.includes(q)))
+  const changedOnly = document.getElementById("changed-only").checked;
+  const rows = stageRows
+    .filter(r => (!changedOnly || r.changed) && (!cpOnly || r.cp) && (!q || r.name.toLowerCase().includes(q) || r.idLabel.includes(q)))
     .sort((a, b) => {
       const av = a[sortCol], bv = b[sortCol];
       const cmp = typeof av === "string" ? av.localeCompare(bv) : (av - bv);
       return sortAsc ? cmp : -cmp;
     });
+  document.getElementById("s-shown").textContent = rows.length;
   const tb = document.querySelector("#stage-table tbody");
   tb.innerHTML = rows.length ? rows.map(r => `<tr>
-    <td><code>${esc(r.idLabel)}</code></td>
+    <td class="mono">${esc(r.idLabel)}</td>
     <td>${esc(r.name)}</td>
-    <td>${r.cp ? `<span class="cp-tag">YES${r.cpPct != null ? ` (${r.cpPct.toFixed(0)}%)` : ""}</span>` : "-"}</td>
+    <td>${r.cp ? `<span class="cp-tag">CP${r.cpPct != null ? ` ${r.cpPct.toFixed(0)}%` : ""}</span>` : "-"}</td>
     <td class="num">${fmtDur(r.wall_before)}</td>
     <td class="num">${fmtDur(r.wall_after)}</td>
     <td class="num ${r.wall_delta > 0 ? "pos" : r.wall_delta < 0 ? "neg" : ""}">${r.wall_delta > 0 ? "+" : ""}${fmtDur(r.wall_delta)}</td>
     <td class="num">${esc(r.skewLabel)}</td>
     <td class="num">${esc(r.spillLabel)}</td>
     <td class="num">${esc(r.failLabel)}</td>
-  </tr>`).join("") : `<tr><td colspan="9" class="empty">No matching stages.</td></tr>`;
+  </tr>`).join("") : `<tr><td colspan="9" class="empty">No changed stages (uncheck "Changed stages only" to view all ${stageRows.length} stages).</td></tr>`;
 }
-document.querySelectorAll("#stage-table th").forEach(th => th.addEventListener("click", () => {
+document.querySelectorAll("#stage-table th.sortable").forEach(th => th.addEventListener("click", () => {
   const col = th.dataset.col;
   if (sortCol === col) sortAsc = !sortAsc; else { sortCol = col; sortAsc = false; }
   renderStages();
 }));
 document.getElementById("stage-filter").addEventListener("input", renderStages);
 document.getElementById("cp-only").addEventListener("change", renderStages);
+document.getElementById("changed-only").addEventListener("change", renderStages);
 renderStages();
 
-// SQL Plan Diffs
+// 7. SQL Plans & Config Diffs
 document.getElementById("p-count").textContent = R.sql_plan_diffs.length;
 const pWrap = document.getElementById("plan-wrap");
-if (!R.sql_plan_diffs.length) {
-  pWrap.innerHTML = `<div class="empty">No SQL physical plan changes detected.</div>`;
-} else {
-  pWrap.innerHTML = `<table><thead><tr><th>SQL A &rarr; B</th><th>Description</th><th>&Delta; Exchanges</th><th>Native Ops</th><th>Fallbacks / Transitions</th><th>Reasons</th></tr></thead><tbody>` +
+pWrap.innerHTML = R.sql_plan_diffs.length
+  ? `<table><thead><tr><th>SQL A &rarr; B</th><th>Description</th><th class="num">&Delta; Exchanges</th><th class="num">Native Ops</th><th class="num">Fallbacks / Trans</th><th>Reasons</th></tr></thead><tbody>` +
     R.sql_plan_diffs.map(p => `<tr>
-      <td><code>#${p.baseline_exec_id} → #${p.candidate_exec_id}</code></td>
+      <td class="mono">#${p.baseline_exec_id} → #${p.candidate_exec_id}</td>
       <td>${esc(p.description)}</td>
       <td class="num ${p.exchange_delta > 0 ? "pos" : ""}">${p.exchange_delta > 0 ? "+" : ""}${p.exchange_delta}</td>
       <td class="num">${p.native_operators_before} → ${p.native_operators_after}</td>
       <td class="num">${p.fallback_nodes_before}→${p.fallback_nodes_after} / ${p.native_transitions_before}→${p.native_transitions_after}</td>
       <td>${esc((p.fallback_reasons_after || []).join("; ") || "-")}</td>
-    </tr>`).join("") + `</tbody></table>`;
-}
+    </tr>`).join("") + `</tbody></table>`
+  : `<div class="empty">No SQL physical plan changes detected.</div>`;
 
-// Config Diffs
 function renderConfigs() {
   const q = document.getElementById("cfg-filter").value.toLowerCase();
   const perfOnly = document.getElementById("perf-only").checked;
   const rows = R.config_diffs.filter(c => (!perfOnly || c.performance_relevant) && (!q || c.key.toLowerCase().includes(q)));
   document.getElementById("c-count").textContent = rows.length;
-  const w = document.getElementById("cfg-wrap");
-  w.innerHTML = rows.length
-    ? `<table><thead><tr><th>Key</th><th>Perf</th><th>Before</th><th>After</th></tr></thead><tbody>` +
-      rows.map(c => `<tr><td><code>${esc(c.key)}</code></td><td>${c.performance_relevant ? `<span class="badge b-warn">PERF</span>` : "-"}</td><td><code>${esc(c.before ?? "<unset>")}</code></td><td><code>${esc(c.after ?? "<unset>")}</code></td></tr>`).join("") +
+  document.getElementById("cfg-wrap").innerHTML = rows.length
+    ? `<table><thead><tr><th>Key</th><th>Perf</th><th>Baseline (A)</th><th>Candidate (B)</th></tr></thead><tbody>` +
+      rows.map(c => `<tr><td class="mono">${esc(c.key)}</td><td>${c.performance_relevant ? `<span class="badge b-warn">PERF</span>` : "-"}</td><td class="mono">${esc(c.before ?? "<unset>")}</td><td class="mono">${esc(c.after ?? "<unset>")}</td></tr>`).join("") +
       `</tbody></table>`
     : `<div class="empty">No matching config diffs.</div>`;
 }
