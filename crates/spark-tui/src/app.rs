@@ -76,8 +76,48 @@ impl App {
         use crossterm::event::KeyCode;
 
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => {
+            KeyCode::Char('q') => {
                 self.should_quit = true;
+            }
+            KeyCode::PageDown => {
+                if self.state.selected_tab == TabIndex::Diff {
+                    let count = self
+                        .diff_report
+                        .as_ref()
+                        .map(|r| r.findings.len())
+                        .unwrap_or(0);
+                    if count > 0 {
+                        let cur = self.state.diff_table_state.selected().unwrap_or(0);
+                        self.state
+                            .diff_table_state
+                            .select(Some((cur + 5).min(count - 1)));
+                    }
+                }
+            }
+            KeyCode::PageUp => {
+                if self.state.selected_tab == TabIndex::Diff {
+                    let cur = self.state.diff_table_state.selected().unwrap_or(0);
+                    self.state
+                        .diff_table_state
+                        .select(Some(cur.saturating_sub(5)));
+                }
+            }
+            KeyCode::Char('g') => {
+                if self.state.selected_tab == TabIndex::Diff {
+                    self.state.diff_table_state.select(Some(0));
+                }
+            }
+            KeyCode::Char('G') => {
+                if self.state.selected_tab == TabIndex::Diff {
+                    let count = self
+                        .diff_report
+                        .as_ref()
+                        .map(|r| r.findings.len())
+                        .unwrap_or(0);
+                    if count > 0 {
+                        self.state.diff_table_state.select(Some(count - 1));
+                    }
+                }
             }
             KeyCode::Char('1') => {
                 self.state.selected_tab = TabIndex::Jobs;

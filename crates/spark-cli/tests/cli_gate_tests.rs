@@ -90,5 +90,40 @@ fn gate_exit_codes_json_validity_and_fail_closed_policy() {
         .unwrap();
     assert_eq!(usage_out.status.code(), Some(2));
 
+    // 5. Positional `gate <base> <cand>` + `--format html -o` produces valid self-contained HTML
+    let html_path = tmp.join("report.html");
+    let html_out = Command::new(spark_diff_bin())
+        .args([
+            "diff",
+            base_log.to_str().unwrap(),
+            cand_log.to_str().unwrap(),
+            "--format",
+            "html",
+            "-o",
+            html_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(html_out.status.code(), Some(0));
+    let html = std::fs::read_to_string(&html_path).unwrap();
+    assert!(html.contains("<!DOCTYPE html>"));
+    assert!(html.contains("\"schema_version\":1"));
+    assert!(!html.contains("__DIFF_REPORT_JSON__"));
+
+    // 6. `--format md` produces real GFM tables (distinct from `--format compact`)
+    let md_out = Command::new(spark_diff_bin())
+        .args([
+            "diff",
+            base_log.to_str().unwrap(),
+            cand_log.to_str().unwrap(),
+            "--format",
+            "md",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(md_out.status.code(), Some(0));
+    let md_str = String::from_utf8(md_out.stdout).unwrap();
+    assert!(md_str.contains("| Metric | Baseline | Candidate | Delta |"));
+
     let _ = std::fs::remove_dir_all(&tmp);
 }

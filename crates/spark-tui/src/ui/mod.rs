@@ -132,7 +132,8 @@ impl UI {
     }
 
     fn draw_footer(&self, f: &mut Frame, area: ratatui::layout::Rect) {
-        let help_text = "Navigation: Tab/Shift+Tab (Switch tabs) | 1-8 (Direct tab) | ↑↓/jk (Navigate) | q/Esc (Quit)";
+        let help_text =
+            "Navigation: Tab/Shift+Tab | 1-8 (Tabs) | ↑↓/jk/PgUp/PgDn/g/G (Scroll) | q (Quit)";
         let paragraph = Paragraph::new(help_text)
             .style(Style::default().fg(Color::Gray))
             .block(Block::default().borders(Borders::ALL).title("Help"));

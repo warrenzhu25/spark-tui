@@ -7,14 +7,29 @@ Deterministic Rust **Regression & Fallback Debugger**, **Terminal UI**, **CI Gat
 
 ## 10-Second Demo (No Spark Required)
 
-Try it immediately on the checked-in 41-stage TPC-DS SF100 Q78 snapshots:
+- **Interactive HTML Diff Report (click to open in browser):** [TPC-DS SF100 Q78 Live Demo](https://htmlpreview.github.io/?https://github.com/warrenzhu25/spark-tui/blob/main/examples/tpcds_q78_diff_report.html)
+
+Try it locally on the checked-in 41-stage TPC-DS SF100 Q78 snapshots:
 
 ```bash
 cargo build --release
+
+# Terminal compact summary
 ./target/release/spark-diff diff \
   examples/tpcds_q78_baseline.snap.zst \
   examples/tpcds_q78_regressed.snap.zst \
   --format compact --top 8
+
+# Generate a self-contained offline interactive HTML report
+./target/release/spark-diff diff \
+  examples/tpcds_q78_baseline.snap.zst \
+  examples/tpcds_q78_regressed.snap.zst \
+  --format html -o report.html
+
+# Open side-by-side interactive TUI directly on the snapshots
+./target/release/spark-tui \
+  examples/tpcds_q78_baseline.snap.zst \
+  examples/tpcds_q78_regressed.snap.zst
 ```
 
 Sample output:
@@ -39,10 +54,10 @@ Stages   : 38 matched, 0 only-baseline, 3 only-candidate | Disk Spill 0 B -> 74.
 - **ID-Independent Structural Alignment**: Two-pass stage/SQL alignment using normalized names, RDD lineage, and DAG topological depth + multi-signal bipartite matching, invariant to stage-ID renumbering under AQE.
 - **Causal Attribution & Cost/Straggler Diagnostics**: Iterative cycle-safe critical-path DAG attribution, volume normalization (`VolumeGrowth` vs real regressions), Core-Time `CostRegression`, `NewStage` alerts, and per-stage `StragglerNode` (host/executor) detection.
 - **Four Surfaces Over One Core**:
-  1. `spark-diff` CLI (`diff`, `inspect`, `gate`, `snapshot`, `analyze`) with `--format compact | json | md`
-  2. Progressive-disclosure Agent Skill ([skills/spark-tui/SKILL.md](skills/spark-tui/SKILL.md))
-  3. CI/CD regression gate (`spark-diff gate --policy spark-diff.toml`, exit `0` pass / `3` breach / `2` CLI usage)
-  4. Interactive 8-tab `ratatui` TUI (`spark-tui -l <baseline> --compare <candidate>`)
+  1. `spark-diff` CLI (`diff`, `inspect`, `gate`, `snapshot`, `analyze`) with `--format compact | md | json | html`
+  2. Self-contained offline HTML Diff Report (`--format html -o report.html`) with sortable/filterable stage tables & clickable causal links
+  3. Progressive-disclosure Agent Skill ([skills/spark-tui/SKILL.md](skills/spark-tui/SKILL.md)) & CI regression gate (`spark-diff gate <base> <cand>`, exit `0` pass / `3` breach / `2` CLI usage)
+  4. Interactive 8-tab `ratatui` TUI (`spark-tui <baseline> [candidate]`) with Master-Detail Diff view
 
 ## Workspace Layout
 
@@ -61,8 +76,8 @@ spark-tui/
 ## TUI Navigation
 
 - `Tab` / `Shift+Tab` or `1`–`8`: Switch tabs (Jobs, Stages, Tasks, Executors, SQL, Streaming, Environment, Diff)
-- `↑` / `↓` or `k` / `j`: Navigate rows
-- `q` / `Esc`: Quit
+- `↑` / `↓` or `k` / `j` / `PgUp` / `PgDn` / `g` / `G`: Navigate & scroll (Diff tab updates live detail pane)
+- `q`: Quit
 
 ## Verification
 
