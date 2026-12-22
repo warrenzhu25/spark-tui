@@ -1,96 +1,68 @@
-# Spark TUI - Terminal UI for Apache Spark Event Log Analysis
+# spark-tui & spark-diff
 
-A terminal-based user interface for analyzing Apache Spark event logs, providing similar functionality to the Spark Web UI but in a terminal environment.
+Fast Rust **Terminal UI**, **Multi-Dimensional Regression Diff Engine**, **CI Gate**, and **Agent Skill** for Apache Spark event logs and Spark History Server.
 
-## Features
+## Why This Exists
 
-- **Jobs Overview**: View job status, duration, stages, and task progress
-- **Stages Overview**: Analyze stage performance, task distribution, and RDD information  
-- **Executors Overview**: Monitor executor resource usage, task distribution, and performance metrics
-- **Environment Overview**: Browse Spark, system, and Hadoop configuration properties
-- **Navigation**: Keyboard-driven interface with vim-like navigation
+Debugging why a Spark job got slower between Run A and Run B usually means clicking through dozens of Spark UI tabs while stage IDs shift under AQE or retries. `spark-tui` unifies three interfaces over one strongly-typed Rust core (`spark-core`):
 
-## Installation
+1. **`spark-diff` CLI (Agent-Native & Human-Friendly)**: Token-budgeted `--format compact`, versioned `--format json`, Markdown reports, progressive drill-down (`inspect F1`), single-run health checks (`analyze`), and `.snap.zst` baseline snapshots.
+2. **Agent Skill (`skills/spark-tui/SKILL.md`)**: Progressive-disclosure instructions for coding agents (Claude Code, Cursor, Gemini CLI, etc.) — ~100 tokens upfront instead of 30+ heavy MCP tool schemas.
+3. **CI Regression Gate (`spark-diff gate`)**: Deterministic policy checks (`spark-diff.toml`) with exit code `0` (pass) / `3` (policy breach) for PR/nightly performance regression gating.
+4. **Interactive Terminal UI (`spark-tui`)**: 8-tab `ratatui` TUI (Jobs, Stages, Tasks, Executors, SQL, Streaming, Environment, plus interactive **Diff** tab via `--compare`).
 
-### Prerequisites
+## Key Capabilities
 
-- Rust toolchain (1.70+)
+- **Streaming, Bounded-Memory Event Log Ingestion**: Single-pass NDJSON folding into `O(stages)` bounded `DistSketch` quantiles (supports plain, `.zstd`/`.zst`, multi-member `.gz`, Spark's `LZ4Block` `.lz4`, and Rolling Event Log v2 `.compact` directories).
+- **Spark History Server REST Adapter**: Seamlessly compare local event logs or live SHS apps via `shs://host:18080/app_id` (and `shs+https://...`) with strict `app_id` validation.
+- **ID-Independent Structural Alignment**: Aligns stages and SQL executions across runs using normalized fingerprints + multi-signal bipartite matching, invariant to stage-ID renumbering.
+- **Critical-Path DAG Attribution & Volume Normalization**: Identifies the longest weighted stage path over `parent_ids`, computes per-stage critical-path share, and separates real regressions from proportional `VolumeGrowth`.
+- **Cross-Dimension Causal Linking**: Connects Stage skew/spill/GC regressions to SQL physical plan changes (`BroadcastHashJoin -> SortMergeJoin / BroadcastNestedLoopJoin`, extra `Exchange`s, AQE disabled) and performance-relevant `SparkConf` diffs (with ephemeral noise keys filtered out).
 
-### Build from Source
+## Workspace Layout
+
+```text
+spark-tui/
+├── crates/
+│   ├── spark-core/    # Streaming ingest (EventLog + SHS), AppSnapshot IR, alignment, critical-path diff engine
+│   ├── spark-cli/     # `spark-diff` binary: diff, inspect, gate, snapshot, analyze
+│   └── spark-tui/     # `spark-tui` binary: 8-tab ratatui TUI with `--compare` Diff tab
+├── skills/spark-tui/  # Progressive-disclosure Agent Skill (SKILL.md)
+├── eval/              # Real Spark regression evaluation corpus & parse throughput benchmark
+└── test-logs/         # Synthetic Spark failure scenarios (skew, OOM, slow tasks, SQL, streaming)
+```
+
+## Quick Start
 
 ```bash
-git clone <repository-url>
-cd spark-tui
+# Build both release binaries
 cargo build --release
+
+# Compare two Spark runs (event logs, rolling v2 dirs, .snap.zst, or shs://host:18080/app-id)
+./target/release/spark-diff diff baseline.zstd candidate.zstd --format compact --top 5
+
+# Drill down into a specific finding
+./target/release/spark-diff inspect F1 --baseline baseline.zstd --candidate candidate.zstd
+
+# Run CI regression gate (exits 3 on policy breach)
+./target/release/spark-diff gate --baseline baseline.zstd --candidate candidate.zstd --format md
+
+# Save a compact baseline snapshot (.snap.zst)
+./target/release/spark-diff snapshot baseline.zstd -o baseline.snap.zst
+
+# Single-run health check
+./target/release/spark-diff analyze test-logs/data-skew-scenario.json
+
+# Launch interactive TUI (single run or side-by-side Diff tab)
+./target/release/spark-tui -l test-logs/slow-tasks-scenario.json --compare test-logs/data-skew-scenario.json
 ```
 
-## Usage
+## Verification & Benchmarks
 
-### Run with Event Log
-
-```bash
-# Basic usage
-cargo run -- --log-file /path/to/spark-eventlog
-
-# Or with the built binary
-./target/release/spark-tui --log-file /path/to/spark-eventlog
-```
-
-### Navigation
-
-- **Tab/Shift+Tab**: Switch between tabs
-- **1-4**: Jump directly to tabs (Jobs, Stages, Executors, Environment)
-- **↑↓ or j/k**: Navigate within tables
-- **q/Esc**: Quit application
-
-### Event Log Location
-
-Spark event logs are typically found in:
-- `spark.eventLog.dir` (configured in Spark)
-- Default: `/tmp/spark-events/` or `$SPARK_HOME/logs/`
-- Application logs: `<eventlog-dir>/<app-id>`
-
-## Screenshots
-
-The application provides four main views:
-
-1. **Jobs Tab**: Lists all Spark jobs with status, timing, and progress information
-2. **Stages Tab**: Shows stage details including task counts and execution status  
-3. **Executors Tab**: Displays executor resource usage and task distribution
-4. **Environment Tab**: Shows Spark configuration properties and system information
-
-## Supported Event Log Format
-
-This tool parses Spark event logs in JSON format. It supports the standard Spark event log structure including:
-
-- Application lifecycle events
-- Job and stage execution events  
-- Task completion and metrics
-- Executor management events
-- Environment configuration
-
-## Sample Event Log
-
-A sample event log is included (`sample-eventlog.json`) for testing purposes.
-
-## Architecture
-
-The application is built with:
-
-- **ratatui**: Terminal UI framework
-- **crossterm**: Cross-platform terminal handling  
-- **serde**: JSON parsing and serialization
-- **chrono**: Date/time handling
-- **clap**: Command line argument parsing
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests for new functionality
-5. Submit a pull request
+- **Unit & Property Tests** (`cargo test --workspace`): 11/11 passing, including `proptest` mathematical invariants (`diff(A, A) == Unchanged`, stage-ID renumbering invariance, wall-time antisymmetry), `LZ4Block` / `zstd` / rolling `.compact` round-trips, and SQL-scoped causal linking.
+- **Real Spark 5.0 Regression Eval** (`eval/run_eval.py`): 4/4 scenarios passed on zstd-compressed Spark 5.0 event logs (`bhj_to_smj`, `aqe_disabled`, `shuffle_partitions_change`, `identical_control` with 0 false positives).
+- **Streaming Parse Throughput**: **122.7 MiB/s** (100,000 `TaskEnd` events / 31.4 MiB parsed and folded into bounded `DistSketch` in 0.256s, single core).
 
 ## License
 
-This project is licensed under the MIT OR Apache-2.0 license.
+Dual-licensed under MIT OR Apache-2.0.

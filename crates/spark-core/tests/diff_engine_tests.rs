@@ -4,13 +4,16 @@ use std::path::PathBuf;
 
 use proptest::prelude::*;
 use spark_core::align::{align_stages, MatchBasis};
+use spark_core::critical_path::compute_critical_path;
 use spark_core::diff::{analyze_snapshot, diff_snapshots, Dimension, FindingCategory, Verdict};
 use spark_core::ingest::{load_snapshot, parse_event_log_reader, save_snapshot};
+use spark_core::lz4block::{encode_lz4_block, encode_lz4_raw_block, Lz4BlockReader};
 use spark_core::metric::MetricId;
 use spark_core::model::{
     AppMeta, AppSnapshot, Capabilities, DistSketch, ExecutorTimelineSummary, SqlExecutionRecord,
     StageRecord,
 };
+use spark_core::shs::{parse_shs_uri, redact_uri, snapshot_from_shs_json, validate_app_id};
 
 fn make_stage(
     id: u64,
@@ -270,10 +273,17 @@ fn zstd_eventlog_and_snapshot_roundtrip() {
     // Non-.snap.zst path must be rejected by save_snapshot
     assert!(save_snapshot(&from_zst, &tmp_dir.join("bad.zst")).is_err());
 
-    // Unsupported .lz4 codec must fail fast with a clear error
+    // Real Spark LZ4Block codec (.lz4) must decode cleanly
     let lz4_path = tmp_dir.join("eventlog.lz4");
-    std::fs::write(&lz4_path, b"LZ4Block...").unwrap();
-    assert!(load_snapshot(&lz4_path).is_err());
+    std::fs::write(&lz4_path, encode_lz4_block(ndjson.as_bytes())).unwrap();
+    let from_lz4 = load_snapshot(&lz4_path).unwrap();
+    assert_eq!(from_lz4.meta.app_id, "app-1");
+    assert_eq!(from_lz4.stages.len(), 1);
+
+    // Unsupported .snappy codec must fail fast with a clear error
+    let snappy_path = tmp_dir.join("eventlog.snappy");
+    std::fs::write(&snappy_path, b"snappy-bytes").unwrap();
+    assert!(load_snapshot(&snappy_path).is_err());
 
     // Compacted rolling v2 directory (`events_2_app.zstd.compact`) must decompress and skip old files
     let roll_dir = tmp_dir.join("eventlog_v2_app-1");
@@ -358,6 +368,166 @@ fn causal_linking_is_scoped_to_matching_sql_execution() {
         .unwrap();
     assert!(stage_f.linked_to.contains(&q1_plan_f.id));
     assert!(!stage_f.linked_to.contains(&q2_plan_f.id));
+}
+
+#[test]
+fn critical_path_identifies_longest_stage_chain() {
+    // Stage 0 (10s) -> Stage 2 (30s) is 40s critical path; parallel Stage 1 (5s) -> Stage 2 is shorter.
+    let s0 = make_stage(0, "scan_big", &["FileScanRDD"], 10_000, &[100.0], 0.0, 1e6);
+    let s1 = make_stage(1, "scan_small", &["FileScanRDD"], 5_000, &[50.0], 0.0, 1e5);
+    let mut s2 = make_stage(2, "join_agg", &["ShuffledRowRDD"], 30_000, &[300.0], 0.0, 0.0);
+    s2.parent_ids = vec![0, 1];
+
+    let cp = compute_critical_path(&[s0, s1, s2]);
+    assert_eq!(cp.total_wall_ms, 40_000);
+    assert!(cp.stage_ids.contains(&0));
+    assert!(cp.stage_ids.contains(&2));
+    assert!(!cp.stage_ids.contains(&1));
+}
+
+#[test]
+fn shs_uri_parsing_and_path_traversal_guard() {
+    let (base, app) = parse_shs_uri("shs://localhost:18080/app-20261222-001").unwrap();
+    assert_eq!(base, "http://localhost:18080");
+    assert_eq!(app, "app-20261222-001");
+
+    let (base_tls, app_tls) = parse_shs_uri("shs+https://shs.corp:443/application_1_0001").unwrap();
+    assert_eq!(base_tls, "https://shs.corp:443");
+    assert_eq!(app_tls, "application_1_0001");
+
+    assert!(validate_app_id("../../etc/passwd").is_err());
+    assert!(validate_app_id("app-1?foo=bar").is_err());
+    assert!(validate_app_id(".").is_err());
+    assert!(validate_app_id(".hidden").is_err());
+    assert!(validate_app_id("").is_err());
+    assert_eq!(
+        redact_uri("shs://alice:secret@shs.corp:18080/app-1"),
+        "shs://shs.corp:18080/app-1"
+    );
+}
+
+#[test]
+fn lz4block_edge_cases_and_concatenated_streams() {
+    use std::io::Read;
+
+    // Concatenated LZ4 + raw blocks separated by an empty EOF block (Spark stopOnEmptyBlock=false)
+    let mut stream = encode_lz4_block(b"line1\n");
+    stream.extend_from_slice(&encode_lz4_raw_block(b"line2\n"));
+    let mut decoded = String::new();
+    Lz4BlockReader::new(stream.as_slice())
+        .read_to_string(&mut decoded)
+        .unwrap();
+    assert_eq!(decoded, "line1\nline2\n");
+
+    // Bad magic
+    let mut buf = Vec::new();
+    assert!(Lz4BlockReader::new(&b"BADMAGIC0123456789012"[..])
+        .read_to_end(&mut buf)
+        .is_err());
+
+    // Truncated header
+    assert!(Lz4BlockReader::new(&b"LZ4Block\x20"[..])
+        .read_to_end(&mut buf)
+        .is_err());
+
+    // Oversize block (> 64 MiB safety cap)
+    let mut oversize = Vec::new();
+    oversize.extend_from_slice(b"LZ4Block");
+    oversize.push(0x20);
+    oversize.extend_from_slice(&(100_000_000u32).to_le_bytes());
+    oversize.extend_from_slice(&(100_000_000u32).to_le_bytes());
+    oversize.extend_from_slice(&0u32.to_le_bytes());
+    assert!(Lz4BlockReader::new(oversize.as_slice())
+        .read_to_end(&mut buf)
+        .is_err());
+}
+
+#[test]
+fn critical_path_handles_cycles_missing_parents_attempts_and_deep_chains() {
+    // Cycle + missing parent + multiple attempts
+    let mut a = make_stage(0, "s0", &[], 1000, &[], 0.0, 0.0);
+    a.parent_ids = vec![1, 999]; // cycle to 1 + missing parent 999
+    let mut b_old = make_stage(1, "s1", &[], 5000, &[], 0.0, 0.0);
+    b_old.attempt_id = 0;
+    let mut b_new = make_stage(1, "s1", &[], 2000, &[], 0.0, 0.0);
+    b_new.attempt_id = 1;
+    b_new.parent_ids = vec![0];
+    let cp = compute_critical_path(&[a, b_old, b_new]);
+    assert!(cp.total_wall_ms >= 2000 && cp.total_wall_ms <= 3000);
+
+    // 2,000-stage deep linear chain must not overflow the stack
+    let mut chain = Vec::with_capacity(2000);
+    for i in 0..2000u64 {
+        let mut s = make_stage(i, "step", &[], 10, &[], 0.0, 0.0);
+        if i > 0 {
+            s.parent_ids = vec![i - 1];
+        }
+        chain.push(s);
+    }
+    let deep_cp = compute_critical_path(&chain);
+    assert_eq!(deep_cp.total_wall_ms, 20_000);
+    assert_eq!(deep_cp.stage_ids.len(), 2000);
+
+    // Verify diff_snapshots populates on_critical_path and critical_path_share_pct
+    let base_s0 = make_stage(0, "scan", &["FileScanRDD"], 10_000, &[100.0], 0.0, 1e6);
+    let mut base_s1 = make_stage(1, "agg", &["ShuffledRowRDD"], 10_000, &[100.0], 0.0, 0.0);
+    base_s1.parent_ids = vec![0];
+    let cand_s0 = make_stage(0, "scan", &["FileScanRDD"], 12_000, &[120.0], 0.0, 1e6);
+    let mut cand_s1 = make_stage(1, "agg", &["ShuffledRowRDD"], 18_000, &[180.0], 0.0, 0.0);
+    cand_s1.parent_ids = vec![0];
+    let report = diff_snapshots(
+        &make_snapshot("b", 20_000, vec![base_s0, base_s1]),
+        &make_snapshot("c", 30_000, vec![cand_s0, cand_s1]),
+    );
+    let agg_delta = report.stage_diffs.iter().find(|s| s.candidate_stage_id == 1).unwrap();
+    assert!(agg_delta.on_critical_path);
+    assert!((agg_delta.critical_path_share_pct.unwrap() - 80.0).abs() < 1e-6);
+}
+
+#[test]
+fn shs_json_normalization_skips_pending_maps_sql_and_sets_capabilities() {
+    let app_json = serde_json::json!({
+        "id": "app-shs-1",
+        "name": "nightly-etl",
+        "attempts": [
+            {"attemptId": "1", "startTimeEpoch": 1000, "endTimeEpoch": 5000, "duration": 4000, "appSparkVersion": "3.5.0", "sparkUser": "warren"},
+            {"attemptId": "2", "startTimeEpoch": 6000, "endTimeEpoch": 16000, "duration": 10000, "appSparkVersion": "3.5.5", "sparkUser": "warren"}
+        ]
+    });
+    let env_json = serde_json::json!({
+        "sparkProperties": [["spark.sql.shuffle.partitions", "200"]]
+    });
+    let jobs_json = serde_json::json!([
+        {"jobId": 10, "stageIds": [0, 1], "status": "SUCCEEDED", "submissionTime": "2026-12-22T10:00:00.000GMT", "completionTime": "2026-12-22T10:00:10.000GMT"}
+    ]);
+    let stages_json = serde_json::json!([
+        {"stageId": 0, "attemptId": 0, "status": "COMPLETE", "name": "scan", "numTasks": 4, "numCompleteTasks": 4, "numFailedTasks": 0, "executorRunTime": 8000, "submissionTime": "2026-12-22T10:00:00.000GMT", "completionTime": "2026-12-22T10:00:08.000GMT"},
+        {"stageId": 1, "attemptId": 0, "status": "SKIPPED", "name": "skipped_stage", "numTasks": 4}
+    ]);
+    let sql_items = vec![serde_json::json!({
+        "id": 7,
+        "description": "etl_query",
+        "duration": 9000,
+        "successJobIds": [10],
+        "planDescription": "== Physical Plan ==\n+- BroadcastHashJoin"
+    })];
+
+    let snap = snapshot_from_shs_json(
+        "shs://host:18080/app-shs-1",
+        "app-shs-1",
+        &app_json,
+        Some(&env_json),
+        &jobs_json,
+        &stages_json,
+        None,
+        Some(&sql_items),
+    );
+    assert_eq!(snap.meta.spark_version, "3.5.5"); // picked latest attempt #2
+    assert_eq!(snap.meta.wall_time_ms, 10_000);
+    assert!(!snap.capabilities.has_task_distributions);
+    assert_eq!(snap.stages.len(), 1); // SKIPPED stage filtered out
+    assert_eq!(snap.stages[0].sql_execution_id, Some(7)); // mapped via successJobIds -> job 10 -> stage 0
+    assert_eq!(snap.sql_executions[0].join_strategies, vec!["BroadcastHashJoin"]);
 }
 
 #[test]

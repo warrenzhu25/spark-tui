@@ -11,23 +11,30 @@ use std::io;
 use std::time::Duration;
 
 use crate::events::{AppEvent, EventHandler};
+use spark_core::diff::DiffReport;
 use spark_core::models::SparkEventLog;
 use crate::ui::{AppState, TabIndex, UI};
 
 pub struct App {
     event_log: SparkEventLog,
+    diff_report: Option<DiffReport>,
     should_quit: bool,
     ui: UI,
     state: AppState,
 }
 
 impl App {
-    pub fn new(event_log: SparkEventLog) -> Self {
+    pub fn new(event_log: SparkEventLog, diff_report: Option<DiffReport>) -> Self {
+        let mut state = AppState::new();
+        if diff_report.is_some() {
+            state.selected_tab = TabIndex::Diff;
+        }
         Self {
             event_log,
+            diff_report,
             should_quit: false,
             ui: UI::new(),
-            state: AppState::new(),
+            state,
         }
     }
 
@@ -46,7 +53,8 @@ impl App {
         while !self.should_quit {
             // Draw UI
             terminal.draw(|f| {
-                self.ui.draw(f, &self.event_log, &self.state);
+                self.ui
+                    .draw(f, &self.event_log, self.diff_report.as_ref(), &self.state);
             })?;
 
             // Handle events
@@ -98,6 +106,9 @@ impl App {
             KeyCode::Char('7') => {
                 self.state.selected_tab = TabIndex::Environment;
             }
+            KeyCode::Char('8') => {
+                self.state.selected_tab = TabIndex::Diff;
+            }
             KeyCode::Tab => {
                 self.state.next_tab();
             }
@@ -136,11 +147,17 @@ impl App {
                             self.state.sql_table_state.select(Some(selected - 1));
                         }
                     }
-                    TabIndex::Streaming => {
-                        if self.state.streaming_table_state.selected().unwrap_or(0) > 0 {
-                            let selected = self.state.streaming_table_state.selected().unwrap_or(0);
-                            self.state.streaming_table_state.select(Some(selected - 1));
-                        }
+                    TabIndex::Streaming
+                        if self.state.streaming_table_state.selected().unwrap_or(0) > 0 =>
+                    {
+                        let selected = self.state.streaming_table_state.selected().unwrap_or(0);
+                        self.state.streaming_table_state.select(Some(selected - 1));
+                    }
+                    TabIndex::Diff
+                        if self.state.diff_table_state.selected().unwrap_or(0) > 0 =>
+                    {
+                        let selected = self.state.diff_table_state.selected().unwrap_or(0);
+                        self.state.diff_table_state.select(Some(selected - 1));
                     }
                     _ => {}
                 }
@@ -198,6 +215,19 @@ impl App {
                             let selected = self.state.streaming_table_state.selected().unwrap_or(0);
                             if selected < streaming_count - 1 {
                                 self.state.streaming_table_state.select(Some(selected + 1));
+                            }
+                        }
+                    }
+                    TabIndex::Diff => {
+                        let count = self
+                            .diff_report
+                            .as_ref()
+                            .map(|r| r.findings.len())
+                            .unwrap_or(0);
+                        if count > 0 {
+                            let selected = self.state.diff_table_state.selected().unwrap_or(0);
+                            if selected < count - 1 {
+                                self.state.diff_table_state.select(Some(selected + 1));
                             }
                         }
                     }

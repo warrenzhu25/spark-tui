@@ -9,11 +9,22 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+use crate::lz4block::Lz4BlockReader;
 use crate::metric::MetricId;
 use crate::model::{
     AppMeta, AppSnapshot, Capabilities, DistSketch, ExecutorTimelineSummary, JobRecord,
     SqlExecutionRecord, StageRecord,
 };
+use crate::shs::load_from_shs;
+
+/// Load an `AppSnapshot` from either a Spark History Server URI (`shs://host:18080/app_id`)
+/// or a local path (event log file, compressed `.zstd`/`.gz`/`.lz4`, rolling v2 dir, or `.snap.zst`).
+pub fn load_source(uri: &str) -> Result<AppSnapshot> {
+    if uri.starts_with("shs://") || uri.starts_with("shs+https://") {
+        return load_from_shs(uri);
+    }
+    load_snapshot(Path::new(uri))
+}
 
 /// Load an `AppSnapshot` from a local event log file, compressed event log (`.zstd`/`.zst`/`.gz`/`.lz4`),
 /// rolling event log v2 directory, or saved `.snap.zst` snapshot.
@@ -149,11 +160,12 @@ fn open_maybe_compressed(path: &Path) -> Result<Box<dyn BufRead>> {
         Box::new(zstd::stream::read::Decoder::new(file)?)
     } else if base.ends_with(".gz") || base.ends_with(".gzip") {
         Box::new(flate2::read::MultiGzDecoder::new(file))
-    } else if base.ends_with(".lz4") || base.ends_with(".snappy") || base.ends_with(".lzf") {
+    } else if base.ends_with(".lz4") {
+        Box::new(Lz4BlockReader::new(file))
+    } else if base.ends_with(".snappy") || base.ends_with(".lzf") {
         anyhow::bail!(
             "Unsupported Spark event log compression codec for '{}': \
-             only uncompressed, .zstd/.zst, and .gz/.gzip are currently supported \
-             (Spark's LZ4Block/Snappy/LZF codecs are not yet implemented)",
+             only uncompressed, .zstd/.zst, .gz/.gzip, and .lz4 (LZ4Block) are supported",
             path.display()
         );
     } else {

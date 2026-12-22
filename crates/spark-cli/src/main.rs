@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use spark_core::diff::{analyze_snapshot, diff_snapshots};
-use spark_core::ingest::{load_snapshot, save_snapshot};
+use spark_core::ingest::{load_source, save_snapshot};
 
 use crate::policy::GatePolicy;
 use crate::render::{render_diff, render_findings_list, OutputFormat};
@@ -27,10 +27,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Compare two Spark runs (event logs, rolling v2 dirs, or .snap.zst snapshots).
+    /// Compare two Spark runs (event logs, rolling v2 dirs, .snap.zst, or shs://host:port/app_id).
     Diff {
-        baseline: PathBuf,
-        candidate: PathBuf,
+        baseline: String,
+        candidate: String,
         #[arg(short, long, value_enum, default_value_t = OutputFormat::Compact)]
         format: OutputFormat,
         /// Maximum number of top findings to display in compact/md mode.
@@ -44,18 +44,18 @@ enum Commands {
     Inspect {
         finding_id: String,
         #[arg(long)]
-        baseline: PathBuf,
+        baseline: String,
         #[arg(long)]
-        candidate: PathBuf,
+        candidate: String,
         #[arg(short, long, value_enum, default_value_t = OutputFormat::Compact)]
         format: OutputFormat,
     },
     /// Evaluate a diff against a declarative TOML CI regression policy (exits 3 on breach).
     Gate {
         #[arg(long)]
-        baseline: PathBuf,
+        baseline: String,
         #[arg(long)]
-        candidate: PathBuf,
+        candidate: String,
         #[arg(long)]
         policy: Option<PathBuf>,
         #[arg(short, long, value_enum, default_value_t = OutputFormat::Md)]
@@ -63,15 +63,15 @@ enum Commands {
         #[arg(long, default_value_t = 10)]
         top: usize,
     },
-    /// Fold a Spark event log into a compact `.snap.zst` baseline snapshot.
+    /// Fold a Spark event log or SHS app into a compact `.snap.zst` baseline snapshot.
     Snapshot {
-        source: PathBuf,
+        source: String,
         #[arg(short, long)]
         output: PathBuf,
     },
     /// Run single-application health diagnostics (skew, spill, GC, failures).
     Analyze {
-        source: PathBuf,
+        source: String,
         #[arg(short, long, value_enum, default_value_t = OutputFormat::Compact)]
         format: OutputFormat,
     },
@@ -97,8 +97,8 @@ fn run() -> Result<ExitCode> {
             top,
             show_all_config,
         } => {
-            let a = load_snapshot(&baseline)?;
-            let b = load_snapshot(&candidate)?;
+            let a = load_source(&baseline)?;
+            let b = load_source(&candidate)?;
             let report = diff_snapshots(&a, &b);
             print!("{}", render_diff(&report, format, top, show_all_config)?);
             Ok(ExitCode::SUCCESS)
@@ -109,8 +109,8 @@ fn run() -> Result<ExitCode> {
             candidate,
             format,
         } => {
-            let a = load_snapshot(&baseline)?;
-            let b = load_snapshot(&candidate)?;
+            let a = load_source(&baseline)?;
+            let b = load_source(&candidate)?;
             let report = diff_snapshots(&a, &b);
             let target = finding_id.to_ascii_uppercase();
             let Some(finding) = report.findings.into_iter().find(|f| f.id == target) else {
@@ -126,8 +126,8 @@ fn run() -> Result<ExitCode> {
             format,
             top,
         } => {
-            let a = load_snapshot(&baseline)?;
-            let b = load_snapshot(&candidate)?;
+            let a = load_source(&baseline)?;
+            let b = load_source(&candidate)?;
             let report = diff_snapshots(&a, &b);
             let gate = match policy {
                 Some(p) => GatePolicy::from_file(&p)?,
@@ -166,7 +166,7 @@ fn run() -> Result<ExitCode> {
             }
         }
         Commands::Snapshot { source, output } => {
-            let snap = load_snapshot(&source)?;
+            let snap = load_source(&source)?;
             save_snapshot(&snap, &output)?;
             println!(
                 "Saved snapshot {} ({} stages, {} jobs)",
@@ -177,7 +177,7 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Analyze { source, format } => {
-            let snap = load_snapshot(&source)?;
+            let snap = load_source(&source)?;
             let findings = analyze_snapshot(&snap);
             print!("{}", render_findings_list(&findings, format)?);
             Ok(ExitCode::SUCCESS)

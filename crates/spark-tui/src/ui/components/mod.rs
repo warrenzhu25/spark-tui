@@ -1,3 +1,4 @@
+pub mod diff;
 pub mod jobs;
 pub mod stages;
 pub mod tasks;
@@ -6,6 +7,7 @@ pub mod sql;
 pub mod streaming;
 pub mod environment;
 
+pub use diff::DiffTab;
 pub use jobs::JobsTab;
 pub use stages::StagesTab;
 pub use tasks::TasksTab;

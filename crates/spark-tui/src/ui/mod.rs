@@ -11,6 +11,7 @@ use ratatui::{
     Frame,
 };
 
+use spark_core::diff::DiffReport;
 use spark_core::models::SparkEventLog;
 
 pub struct UI;
@@ -20,7 +21,13 @@ impl UI {
         Self
     }
 
-    pub fn draw(&self, f: &mut Frame, event_log: &SparkEventLog, state: &AppState) {
+    pub fn draw(
+        &self,
+        f: &mut Frame,
+        event_log: &SparkEventLog,
+        diff_report: Option<&DiffReport>,
+        state: &AppState,
+    ) {
         let size = f.area();
 
         // Create the main layout
@@ -63,6 +70,9 @@ impl UI {
             TabIndex::Environment => {
                 EnvironmentTab::draw(f, chunks[2], event_log);
             }
+            TabIndex::Diff => {
+                DiffTab::draw(f, chunks[2], diff_report, &state.diff_table_state);
+            }
         }
 
         // Draw footer
@@ -94,7 +104,16 @@ impl UI {
     }
 
     fn draw_tab_bar(&self, f: &mut Frame, area: ratatui::layout::Rect, state: &AppState) {
-        let tab_titles = vec!["Jobs (1)", "Stages (2)", "Tasks (3)", "Executors (4)", "SQL (5)", "Streaming (6)", "Environment (7)"];
+        let tab_titles = vec![
+            "Jobs (1)",
+            "Stages (2)",
+            "Tasks (3)",
+            "Executors (4)",
+            "SQL (5)",
+            "Streaming (6)",
+            "Environment (7)",
+            "Diff (8)",
+        ];
         let tabs = Tabs::new(tab_titles)
             .block(Block::default().borders(Borders::ALL))
             .style(Style::default().fg(Color::White))
@@ -110,7 +129,7 @@ impl UI {
     }
 
     fn draw_footer(&self, f: &mut Frame, area: ratatui::layout::Rect) {
-        let help_text = "Navigation: Tab/Shift+Tab (Switch tabs) | 1-7 (Direct tab) | ↑↓/jk (Navigate) | q/Esc (Quit)";
+        let help_text = "Navigation: Tab/Shift+Tab (Switch tabs) | 1-8 (Direct tab) | ↑↓/jk (Navigate) | q/Esc (Quit)";
         let paragraph = Paragraph::new(help_text)
             .style(Style::default().fg(Color::Gray))
             .block(Block::default().borders(Borders::ALL).title("Help"));

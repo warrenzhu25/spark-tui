@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::align::{align_sql_executions, align_stages, MatchBasis};
+use crate::critical_path::compute_critical_path;
 use crate::metric::{format_bytes, format_duration_ms, MetricId, ALL_STAGE_METRICS};
 use crate::model::{AppMeta, AppSnapshot, DistSketch};
 
@@ -204,6 +205,10 @@ pub struct StageDelta {
     pub name: String,
     pub match_confidence: f32,
     pub match_basis: MatchBasis,
+    #[serde(default)]
+    pub on_critical_path: bool,
+    #[serde(default)]
+    pub critical_path_share_pct: Option<f64>,
     pub wall_time_delta: ScalarDelta,
     pub failed_tasks_before: u64,
     pub failed_tasks_after: u64,
@@ -309,7 +314,16 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
     // 2. SQL Plan diff
     let sql_plan_diffs = diff_sql_plans(baseline, candidate);
 
-    // 3. Stage & Task Metrics distribution diff
+    // 3. Stage & Task Metrics distribution diff + intra-job critical-path DAG attribution
+    // Only compute critical path when parent stage links exist (e.g. EventLog; SHS summary lacks parent_ids).
+    let has_stage_dag = candidate.stages.iter().any(|s| !s.parent_ids.is_empty());
+    let cand_cp = if has_stage_dag {
+        Some(compute_critical_path(&candidate.stages))
+    } else {
+        None
+    };
+    let compare_quantiles =
+        baseline.capabilities.has_task_distributions && candidate.capabilities.has_task_distributions;
     let stage_align = align_stages(&baseline.stages, &candidate.stages);
     let mut stage_diffs = Vec::with_capacity(stage_align.matched.len());
     for m in &stage_align.matched {
@@ -328,11 +342,20 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
             if da.is_empty() && db.is_empty() {
                 continue;
             }
-            let delta = DistDelta::compute(mid, da, db);
+            let mut delta = DistDelta::compute(mid, da, db);
+            if !compare_quantiles {
+                // When either side lacks per-task distributions (e.g. SHS summary), gate significance on totals only.
+                delta.significant = delta.sum.significant;
+                delta.skew_before = 1.0;
+                delta.skew_after = 1.0;
+            }
             if delta.significant {
                 metrics.push(delta);
             }
         }
+        let on_cp = cand_cp
+            .as_ref()
+            .is_some_and(|cp| cp.stage_ids.contains(&sb.stage_id));
         stage_diffs.push(StageDelta {
             baseline_stage_id: sa.stage_id,
             candidate_stage_id: sb.stage_id,
@@ -344,11 +367,27 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
             },
             match_confidence: m.confidence,
             match_basis: m.basis,
+            on_critical_path: on_cp,
+            critical_path_share_pct: None,
             wall_time_delta: st_wall,
             failed_tasks_before: sa.failed_tasks,
             failed_tasks_after: sb.failed_tasks,
             metrics,
         });
+    }
+    // Attribute positive wall-clock regression share across critical-path stages.
+    let cp_pos_delta_sum: f64 = stage_diffs
+        .iter()
+        .filter(|s| s.on_critical_path && s.wall_time_delta.abs_delta > 0.0)
+        .map(|s| s.wall_time_delta.abs_delta)
+        .sum();
+    if cp_pos_delta_sum > 0.0 {
+        for s in &mut stage_diffs {
+            if s.on_critical_path && s.wall_time_delta.abs_delta > 0.0 {
+                s.critical_path_share_pct =
+                    Some((s.wall_time_delta.abs_delta / cp_pos_delta_sum) * 100.0);
+            }
+        }
     }
 
     // 4. Executor diff (set-difference on removed reasons)
@@ -736,6 +775,13 @@ fn build_findings(
         };
 
         let mut details = Vec::new();
+        if st.on_critical_path {
+            if let Some(share) = st.critical_path_share_pct {
+                details.push(format!("critical_path: yes ({share:.1}% of critical-path delta)"));
+            } else {
+                details.push("critical_path: yes".to_string());
+            }
+        }
         if st.wall_time_delta.significant {
             details.push(format!(
                 "wall_time: {} -> {} ({:+.1}%)",

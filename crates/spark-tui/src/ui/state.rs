@@ -9,6 +9,7 @@ pub enum TabIndex {
     Sql = 4,
     Streaming = 5,
     Environment = 6,
+    Diff = 7,
 }
 
 impl TabIndex {
@@ -20,19 +21,21 @@ impl TabIndex {
             TabIndex::Executors => TabIndex::Sql,
             TabIndex::Sql => TabIndex::Streaming,
             TabIndex::Streaming => TabIndex::Environment,
-            TabIndex::Environment => TabIndex::Jobs,
+            TabIndex::Environment => TabIndex::Diff,
+            TabIndex::Diff => TabIndex::Jobs,
         }
     }
 
     pub fn previous(&self) -> Self {
         match self {
-            TabIndex::Jobs => TabIndex::Environment,
+            TabIndex::Jobs => TabIndex::Diff,
             TabIndex::Stages => TabIndex::Jobs,
             TabIndex::Tasks => TabIndex::Stages,
             TabIndex::Executors => TabIndex::Tasks,
             TabIndex::Sql => TabIndex::Executors,
             TabIndex::Streaming => TabIndex::Sql,
             TabIndex::Environment => TabIndex::Streaming,
+            TabIndex::Diff => TabIndex::Environment,
         }
     }
 }
@@ -45,6 +48,7 @@ pub struct AppState {
     pub executors_table_state: TableState,
     pub sql_table_state: TableState,
     pub streaming_table_state: TableState,
+    pub diff_table_state: TableState,
 }
 
 impl AppState {
@@ -67,6 +71,9 @@ impl AppState {
         let mut streaming_table_state = TableState::default();
         streaming_table_state.select(Some(0));
 
+        let mut diff_table_state = TableState::default();
+        diff_table_state.select(Some(0));
+
         Self {
             selected_tab: TabIndex::Jobs,
             jobs_table_state,
@@ -75,6 +82,7 @@ impl AppState {
             executors_table_state,
             sql_table_state,
             streaming_table_state,
+            diff_table_state,
         }
     }
 
