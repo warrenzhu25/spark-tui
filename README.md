@@ -9,6 +9,19 @@ Deterministic Rust **Regression & Fallback Debugger**, **Terminal UI**, **CI Gat
 
 - **Interactive HTML Diff Report (click to open in browser):** [TPC-DS SF100 Q78 Live Demo](https://htmlpreview.github.io/?https://github.com/warrenzhu25/spark-tui/blob/main/examples/tpcds_q78_diff_report.html)
 
+### Self-Contained Offline HTML Report (Zero External Dependencies)
+
+| Overview (Zero-Scroll Executive Verdict) | Stages (6-Column Diff + Click-to-Inspect Drawer) |
+| :---: | :---: |
+| ![Overview](docs/images/overview.png) | ![Stages](docs/images/stages.png) |
+
+<details>
+<summary>View Alerts Tab Screenshot</summary>
+
+![Alerts](docs/images/alerts.png)
+
+</details>
+
 Try it locally on the checked-in 41-stage TPC-DS SF100 Q78 snapshots:
 
 ```bash
@@ -55,7 +68,7 @@ Stages   : 38 matched, 0 only-baseline, 3 only-candidate | Disk Spill 0 B -> 74.
 - **Causal Attribution & Cost/Straggler Diagnostics**: Iterative cycle-safe critical-path DAG attribution, volume normalization (`VolumeGrowth` vs real regressions), Core-Time `CostRegression`, `NewStage` alerts, and per-stage `StragglerNode` (host/executor) detection.
 - **Four Surfaces Over One Core**:
   1. `spark-diff` CLI (`diff`, `inspect`, `gate`, `snapshot`, `analyze`) with `--format compact | md | json | html`
-  2. Self-contained offline HTML Diff Report (`--format html -o report.html`) with sortable/filterable stage tables & clickable causal links
+  2. Self-contained offline HTML Diff Report (`--format html -o report.html`) with left-sidebar progressive disclosure (`Overview`, `Alerts`, `Stages`, `SQL Plans`, `Configuration`), sortable stage-mover bars, and a slide-over task quantile drawer (`p50`/`p95`/`p99`/`max`)
   3. Progressive-disclosure Agent Skill ([skills/spark-tui/SKILL.md](skills/spark-tui/SKILL.md)) & CI regression gate (`spark-diff gate <base> <cand>`, exit `0` pass / `3` breach / `2` CLI usage)
   4. Interactive 8-tab `ratatui` TUI (`spark-tui <baseline> [candidate]`) with Master-Detail Diff view
 
@@ -82,7 +95,7 @@ spark-tui/
 ## Verification
 
 - `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings.
-- `cargo test --workspace`: 19/19 passing (unit tests, `proptest` invariants, `LZ4Block`/`.zst`/`.compact`/`.inprogress` resilience, Gluten/Comet fallback & cross-engine mode, SHS normalization, and CLI gate exit codes).
+- `cargo test --workspace`: 20/20 passing (unit tests, `proptest` invariants, `LZ4Block`/`.zst`/`.compact`/`.inprogress` resilience, Gluten/Comet fallback & cross-engine mode, SHS normalization, HTML XSS/escaping safety, and CLI gate exit codes).
 - `eval/run_eval.py`: 4/4 real Spark 5.0 zstd regression scenarios passing; **122.7 MiB/s** single-core streaming parse throughput (100K `TaskEnd` events in 0.256s).
 
 ## License

@@ -690,6 +690,7 @@ function renderOverview() {
       <div>
         <div class="vb-title">
           <span class="badge b-${esc(s.verdict)}">${esc(s.verdict.replace(/_/g, " "))}</span>
+          ${s.cross_engine ? `<span class="badge b-info">Cross-Engine</span>` : ""}
           <span>${esc(title)}</span>
         </div>
         <p class="vb-sub">${esc(bits.join(" · ") || "All key metrics stayed within noise thresholds.")}</p>
