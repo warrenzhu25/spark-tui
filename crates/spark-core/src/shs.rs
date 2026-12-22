@@ -38,7 +38,10 @@ pub fn parse_shs_uri(uri: &str) -> Result<(String, String)> {
 
 /// Validate a Spark `app_id` or `attempt_id` to prevent URL path traversal (including `"."` / `".."`).
 pub fn validate_app_id(app_id: &str) -> Result<()> {
-    let first_ok = app_id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+    let first_ok = app_id
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric());
     if !first_ok
         || app_id.contains("..")
         || !app_id
@@ -141,8 +144,11 @@ fn select_latest_attempt(app_json: &Value) -> Option<&Value> {
         .get("attempts")
         .and_then(|v| v.as_array())
         .and_then(|arr| {
-            arr.iter()
-                .max_by_key(|a| a.get("startTimeEpoch").and_then(|v| v.as_i64()).unwrap_or(0))
+            arr.iter().max_by_key(|a| {
+                a.get("startTimeEpoch")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+            })
         })
 }
 
@@ -340,13 +346,27 @@ pub fn snapshot_from_shs_json(
             stages.push(StageRecord {
                 stage_id,
                 attempt_id,
-                name: s.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                details: s.get("details").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                name: s
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                details: s
+                    .get("details")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 parent_ids: Vec::new(),
                 rdd_names: Vec::new(),
                 num_tasks: s.get("numTasks").and_then(|v| v.as_u64()).unwrap_or(0),
-                completed_tasks: s.get("numCompleteTasks").and_then(|v| v.as_u64()).unwrap_or(0),
-                failed_tasks: s.get("numFailedTasks").and_then(|v| v.as_u64()).unwrap_or(0),
+                completed_tasks: s
+                    .get("numCompleteTasks")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+                failed_tasks: s
+                    .get("numFailedTasks")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
                 submission_time_ms: sub_ms,
                 completion_time_ms: comp_ms,
                 wall_time_ms,

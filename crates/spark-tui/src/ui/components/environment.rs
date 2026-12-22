@@ -5,17 +5,13 @@ use ratatui::{
     Frame,
 };
 
-use spark_core::models::SparkEventLog;
+use crate::models::SparkEventLog;
 use std::collections::HashMap;
 
 pub struct EnvironmentTab;
 
 impl EnvironmentTab {
-    pub fn draw(
-        f: &mut Frame,
-        area: ratatui::layout::Rect,
-        event_log: &SparkEventLog,
-    ) {
+    pub fn draw(f: &mut Frame, area: ratatui::layout::Rect, event_log: &SparkEventLog) {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -73,9 +69,13 @@ impl EnvironmentTab {
             return;
         }
 
-        let header_cells = ["Property", "Value"]
-            .iter()
-            .map(|h| Cell::from(*h).style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
+        let header_cells = ["Property", "Value"].iter().map(|h| {
+            Cell::from(*h).style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+        });
 
         let header = Row::new(header_cells).height(1).bottom_margin(1);
 
@@ -90,10 +90,7 @@ impl EnvironmentTab {
                 value.to_string()
             };
 
-            Row::new(vec![
-                Cell::from(key.as_str()),
-                Cell::from(display_value),
-            ])
+            Row::new(vec![Cell::from(key.as_str()), Cell::from(display_value)])
         });
 
         let table = Table::new(
@@ -101,16 +98,16 @@ impl EnvironmentTab {
             [
                 Constraint::Percentage(30), // Property
                 Constraint::Percentage(70), // Value
-            ]
+            ],
         )
-            .header(header)
-            .block(Block::default().borders(Borders::ALL).title(title))
-            .column_spacing(1)
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            );
+        .header(header)
+        .block(Block::default().borders(Borders::ALL).title(title))
+        .column_spacing(1)
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        );
 
         // Create a table state for this specific table (no selection needed for environment)
         let mut table_state = TableState::default();

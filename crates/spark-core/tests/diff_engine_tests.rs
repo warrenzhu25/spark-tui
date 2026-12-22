@@ -129,7 +129,8 @@ fn bhj_to_smj_regression_with_renumbered_stages_and_causal_links() {
     base.sql_executions.push(SqlExecutionRecord {
         execution_id: 1,
         description: "q64".to_string(),
-        physical_plan_description: "== Physical Plan ==\n+- BroadcastHashJoin\n   +- BroadcastExchange".to_string(),
+        physical_plan_description:
+            "== Physical Plan ==\n+- BroadcastHashJoin\n   +- BroadcastExchange".to_string(),
         start_time_ms: 1000,
         end_time_ms: Some(50_000),
         duration_ms: 49_000,
@@ -146,7 +147,7 @@ fn bhj_to_smj_regression_with_renumbered_stages_and_causal_links() {
         &["MapPartitionsRDD", "ShuffledRowRDD"],
         100_000,
         &[1100.0, 1150.0, 1200.0, 12_000.0], // 10x skew
-        256.0 * 1024.0 * 1024.0,              // 256 MiB disk spill
+        256.0 * 1024.0 * 1024.0,             // 256 MiB disk spill
         1_010_000_000.0,
     );
     cand_stage.sql_execution_id = Some(3);
@@ -160,7 +161,8 @@ fn bhj_to_smj_regression_with_renumbered_stages_and_causal_links() {
     cand.sql_executions.push(SqlExecutionRecord {
         execution_id: 3,
         description: "q64".to_string(),
-        physical_plan_description: "== Physical Plan ==\n+- SortMergeJoin\n   +- Exchange\n   +- Exchange".to_string(),
+        physical_plan_description:
+            "== Physical Plan ==\n+- SortMergeJoin\n   +- Exchange\n   +- Exchange".to_string(),
         start_time_ms: 1000,
         end_time_ms: Some(115_000),
         duration_ms: 114_000,
@@ -177,7 +179,10 @@ fn bhj_to_smj_regression_with_renumbered_stages_and_causal_links() {
     assert_eq!(report.summary.perf_config_changes, 1);
     assert_eq!(report.stage_diffs[0].baseline_stage_id, 14);
     assert_eq!(report.stage_diffs[0].candidate_stage_id, 18);
-    assert_eq!(report.stage_diffs[0].match_basis, MatchBasis::StructuralExact);
+    assert_eq!(
+        report.stage_diffs[0].match_basis,
+        MatchBasis::StructuralExact
+    );
 
     // Stage finding must be causally linked to SQL Plan and Config findings.
     let stage_finding = report
@@ -236,13 +241,20 @@ fn volume_growth_does_not_trigger_false_regression() {
 #[test]
 fn zstd_eventlog_and_snapshot_roundtrip() {
     let ndjson = concat!(
-        r#"{"Event":"SparkListenerLogStart","Spark Version":"4.0.0"}"#, "\n",
-        r#"{"Event":"SparkListenerApplicationStart","App Name":"demo","App ID":"app-1","Timestamp":1000,"User":"warren"}"#, "\n",
-        r#"{"Event":"SparkListenerEnvironmentUpdate","Spark Properties":{"spark.sql.shuffle.partitions":"200"}}"#, "\n",
-        r#"{"Event":"SparkListenerStageSubmitted","Stage Info":{"Stage ID":0,"Stage Attempt ID":0,"Stage Name":"count at Demo.scala:10","Number of Tasks":2,"Parent IDs":[],"RDD Info":[{"Name":"FileScanRDD"}],"Submission Time":1000}}"#, "\n",
-        r#"{"Event":"SparkListenerTaskEnd","Stage ID":0,"Stage Attempt ID":0,"Task Info":{"Task ID":0,"Launch Time":1000,"Finish Time":2000,"Failed":false},"Task End Reason":{"Reason":"Success"},"Task Metrics":{"Executor Run Time":950,"JVM GC Time":50,"Disk Bytes Spilled":0,"Input Metrics":{"Bytes Read":1048576,"Records Read":1000}}}"#, "\n",
-        r#"{"Event":"SparkListenerStageCompleted","Stage Info":{"Stage ID":0,"Stage Attempt ID":0,"Stage Name":"count at Demo.scala:10","Submission Time":1000,"Completion Time":2000}}"#, "\n",
-        r#"{"Event":"SparkListenerApplicationEnd","Timestamp":2500}"#, "\n",
+        r#"{"Event":"SparkListenerLogStart","Spark Version":"4.0.0"}"#,
+        "\n",
+        r#"{"Event":"SparkListenerApplicationStart","App Name":"demo","App ID":"app-1","Timestamp":1000,"User":"warren"}"#,
+        "\n",
+        r#"{"Event":"SparkListenerEnvironmentUpdate","Spark Properties":{"spark.sql.shuffle.partitions":"200"}}"#,
+        "\n",
+        r#"{"Event":"SparkListenerStageSubmitted","Stage Info":{"Stage ID":0,"Stage Attempt ID":0,"Stage Name":"count at Demo.scala:10","Number of Tasks":2,"Parent IDs":[],"RDD Info":[{"Name":"FileScanRDD"}],"Submission Time":1000}}"#,
+        "\n",
+        r#"{"Event":"SparkListenerTaskEnd","Stage ID":0,"Stage Attempt ID":0,"Task Info":{"Task ID":0,"Launch Time":1000,"Finish Time":2000,"Failed":false},"Task End Reason":{"Reason":"Success"},"Task Metrics":{"Executor Run Time":950,"JVM GC Time":50,"Disk Bytes Spilled":0,"Input Metrics":{"Bytes Read":1048576,"Records Read":1000}}}"#,
+        "\n",
+        r#"{"Event":"SparkListenerStageCompleted","Stage Info":{"Stage ID":0,"Stage Attempt ID":0,"Stage Name":"count at Demo.scala:10","Submission Time":1000,"Completion Time":2000}}"#,
+        "\n",
+        r#"{"Event":"SparkListenerApplicationEnd","Timestamp":2500}"#,
+        "\n",
     );
 
     // Parse from reader
@@ -289,7 +301,11 @@ fn zstd_eventlog_and_snapshot_roundtrip() {
     // Compacted rolling v2 directory (`events_2_app.zstd.compact`) must decompress and skip old files
     let roll_dir = tmp_dir.join("eventlog_v2_app-1");
     let _ = std::fs::create_dir_all(&roll_dir);
-    std::fs::write(roll_dir.join("events_1_app-1"), "not-valid-should-be-skipped\n").unwrap();
+    std::fs::write(
+        roll_dir.join("events_1_app-1"),
+        "not-valid-should-be-skipped\n",
+    )
+    .unwrap();
     {
         let f = std::fs::File::create(roll_dir.join("events_2_app-1.zstd.compact")).unwrap();
         let mut enc = zstd::stream::write::Encoder::new(f, 3).unwrap();
@@ -308,7 +324,15 @@ fn causal_linking_is_scoped_to_matching_sql_execution() {
     let mut base = make_snapshot(
         "app-base",
         60_000,
-        vec![make_stage(0, "stage_a", &["RDD"], 20_000, &[100.0, 100.0], 0.0, 1e6)],
+        vec![make_stage(
+            0,
+            "stage_a",
+            &["RDD"],
+            20_000,
+            &[100.0, 100.0],
+            0.0,
+            1e6,
+        )],
     );
     base.sql_executions.push(SqlExecutionRecord {
         execution_id: 1,
@@ -376,7 +400,15 @@ fn critical_path_identifies_longest_stage_chain() {
     // Stage 0 (10s) -> Stage 2 (30s) is 40s critical path; parallel Stage 1 (5s) -> Stage 2 is shorter.
     let s0 = make_stage(0, "scan_big", &["FileScanRDD"], 10_000, &[100.0], 0.0, 1e6);
     let s1 = make_stage(1, "scan_small", &["FileScanRDD"], 5_000, &[50.0], 0.0, 1e5);
-    let mut s2 = make_stage(2, "join_agg", &["ShuffledRowRDD"], 30_000, &[300.0], 0.0, 0.0);
+    let mut s2 = make_stage(
+        2,
+        "join_agg",
+        &["ShuffledRowRDD"],
+        30_000,
+        &[300.0],
+        0.0,
+        0.0,
+    );
     s2.parent_ids = vec![0, 1];
 
     let cp = compute_critical_path(&[s0, s1, s2]);
@@ -480,7 +512,11 @@ fn critical_path_handles_cycles_missing_parents_attempts_and_deep_chains() {
         &make_snapshot("b", 20_000, vec![base_s0, base_s1]),
         &make_snapshot("c", 30_000, vec![cand_s0, cand_s1]),
     );
-    let agg_delta = report.stage_diffs.iter().find(|s| s.candidate_stage_id == 1).unwrap();
+    let agg_delta = report
+        .stage_diffs
+        .iter()
+        .find(|s| s.candidate_stage_id == 1)
+        .unwrap();
     assert!(agg_delta.on_critical_path);
     assert!((agg_delta.critical_path_share_pct.unwrap() - 80.0).abs() < 1e-6);
 }
@@ -528,14 +564,33 @@ fn shs_json_normalization_skips_pending_maps_sql_and_sets_capabilities() {
     assert!(!snap.capabilities.has_task_distributions);
     assert_eq!(snap.stages.len(), 1); // SKIPPED stage filtered out
     assert_eq!(snap.stages[0].sql_execution_id, Some(7)); // mapped via successJobIds -> job 10 -> stage 0
-    assert_eq!(snap.sql_executions[0].join_strategies, vec!["BroadcastHashJoin"]);
+    assert_eq!(
+        snap.sql_executions[0].join_strategies,
+        vec!["BroadcastHashJoin"]
+    );
 }
 
 #[test]
 fn straggler_host_cost_regression_new_stage_and_dag_disambiguation() {
     // 1. Straggler host detection (healthy hosts 500ms vs sick host worker-bad 4000ms + fetch wait)
-    let mut base_s = make_stage(0, "shuffle_join", &["ShuffledRowRDD"], 10_000, &[500.0, 500.0, 500.0], 0.0, 1e8);
-    let mut cand_s = make_stage(0, "shuffle_join", &["ShuffledRowRDD"], 10_000, &[500.0, 500.0, 4000.0], 0.0, 1e8);
+    let mut base_s = make_stage(
+        0,
+        "shuffle_join",
+        &["ShuffledRowRDD"],
+        10_000,
+        &[500.0, 500.0, 500.0],
+        0.0,
+        1e8,
+    );
+    let mut cand_s = make_stage(
+        0,
+        "shuffle_join",
+        &["ShuffledRowRDD"],
+        10_000,
+        &[500.0, 500.0, 4000.0],
+        0.0,
+        1e8,
+    );
     for (id, host) in [("1", "w1"), ("2", "w2"), ("3", "w3")] {
         let hs = HostStageStats {
             executor_id: id.into(),
@@ -568,10 +623,14 @@ fn straggler_host_cost_regression_new_stage_and_dag_disambiguation() {
     // 2. Flat wall-time (60s -> 60s) but 2x compute cost (ExecutorRunTimeMs 120s -> 240s)
     let mut base_exec = DistSketch::new();
     base_exec.add(120_000.0);
-    base_s.metrics.insert(MetricId::ExecutorRunTimeMs, base_exec);
+    base_s
+        .metrics
+        .insert(MetricId::ExecutorRunTimeMs, base_exec);
     let mut cand_exec = DistSketch::new();
     cand_exec.add(240_000.0);
-    cand_s.metrics.insert(MetricId::ExecutorRunTimeMs, cand_exec);
+    cand_s
+        .metrics
+        .insert(MetricId::ExecutorRunTimeMs, cand_exec);
 
     // 3. New unmatched expensive candidate stage (15s)
     let new_stage = make_stage(
@@ -589,26 +648,112 @@ fn straggler_host_cost_regression_new_stage_and_dag_disambiguation() {
     let report = diff_snapshots(&base_snap, &cand_snap);
 
     assert_eq!(report.summary.verdict, Verdict::Regression);
-    assert!(report.findings.iter().any(|f| f.category == FindingCategory::StragglerNode && f.summary.contains("4@worker-bad")));
-    assert!(report.findings.iter().any(|f| f.category == FindingCategory::CostRegression));
-    assert!(report.findings.iter().any(|f| f.category == FindingCategory::NewStage && f.summary.contains("extra_sort_stage")));
+    assert!(report.findings.iter().any(
+        |f| f.category == FindingCategory::StragglerNode && f.summary.contains("4@worker-bad")
+    ));
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.category == FindingCategory::CostRegression));
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.category == FindingCategory::NewStage
+                && f.summary.contains("extra_sort_stage"))
+    );
 
     // Single-run analyze must also surface the straggler node
     let single = analyze_snapshot(&cand_snap);
-    assert!(single.iter().any(|f| f.category == FindingCategory::StragglerNode));
+    assert!(single
+        .iter()
+        .any(|f| f.category == FindingCategory::StragglerNode));
 
     // 4. DAG topological depth disambiguates identical-named stages even when reversed
     let a0 = make_stage(0, "run at Job.scala:10", &["RDD"], 1000, &[100.0], 0.0, 0.0);
     let mut a1 = make_stage(1, "run at Job.scala:10", &["RDD"], 2000, &[200.0], 0.0, 0.0);
     a1.parent_ids = vec![0];
-    let mut b_deep = make_stage(10, "run at Job.scala:10", &["RDD"], 2000, &[200.0], 0.0, 0.0);
+    let mut b_deep = make_stage(
+        10,
+        "run at Job.scala:10",
+        &["RDD"],
+        2000,
+        &[200.0],
+        0.0,
+        0.0,
+    );
     b_deep.parent_ids = vec![11];
-    let b_root = make_stage(11, "run at Job.scala:10", &["RDD"], 1000, &[100.0], 0.0, 0.0);
+    let b_root = make_stage(
+        11,
+        "run at Job.scala:10",
+        &["RDD"],
+        1000,
+        &[100.0],
+        0.0,
+        0.0,
+    );
     let align = align_stages(&[a0, a1], &[b_deep, b_root]);
     assert_eq!(align.matched.len(), 2);
     // a0 (root, idx 0) must match b_root (idx 1); a1 (depth 1, idx 1) must match b_deep (idx 0)
-    assert!(align.matched.iter().any(|m| m.baseline_idx == 0 && m.candidate_idx == 1));
-    assert!(align.matched.iter().any(|m| m.baseline_idx == 1 && m.candidate_idx == 0));
+    assert!(align
+        .matched
+        .iter()
+        .any(|m| m.baseline_idx == 0 && m.candidate_idx == 1));
+    assert!(align
+        .matched
+        .iter()
+        .any(|m| m.baseline_idx == 1 && m.candidate_idx == 0));
+}
+
+#[test]
+fn inprogress_truncated_and_corrupted_logs_do_not_panic() {
+    let partial_ndjson = concat!(
+        r#"{"Event":"SparkListenerApplicationStart","App Name":"crashed-job","App ID":"app-oom-1","Timestamp":1000,"User":"warren"}"#,
+        "\n",
+        r#"{"Event":"SparkListenerStageSubmitted","Stage Info":{"Stage ID":0,"Stage Attempt ID":0,"Stage Name":"agg","Number of Tasks":4,"Parent IDs":[],"RDD Info":[{"Name":"ShuffledRowRDD"}],"Submission Time":1000}}"#,
+        "\n",
+        r#"{"Event":"SparkListenerTaskEnd","Stage ID":0,"Stage Attempt ID":0,"Task Info":{"Task ID":0,"Executor ID":"1","Host":"w1","Launch Time":1000,"Finish Time":3500,"Failed":false},"Task End Reason":{"Reason":"Success"},"Task Metrics":{"Executor Run Time":2400,"JVM GC Time":100,"Disk Bytes Spilled":0}}"#,
+        "\n",
+        r#"{"Event":"SparkListenerTaskEnd","Stage ID":0,"TRUNCATED_MID_LINE"#, // truncated tail, no ApplicationEnd
+    );
+
+    let tmp_dir = std::env::temp_dir().join("spark_core_test_inprogress");
+    let _ = std::fs::create_dir_all(&tmp_dir);
+
+    // 1. Plain `.inprogress` with truncated JSON tail and no ApplicationEnd
+    let plain_inprog = tmp_dir.join("app-oom-1.inprogress");
+    std::fs::write(&plain_inprog, partial_ndjson).unwrap();
+    let snap = load_snapshot(&plain_inprog).unwrap();
+    assert_eq!(snap.meta.app_id, "app-oom-1");
+    assert_eq!(snap.meta.skipped_lines, 1);
+    assert_eq!(snap.stages.len(), 1);
+    assert_eq!(snap.meta.wall_time_ms, 2500); // derived from max observed task finish ts
+
+    // 2. Truncated `.zst.inprogress` stream: one complete flushed zstd frame followed by a truncated second frame
+    let zst_inprog = tmp_dir.join("app-oom-1.zst.inprogress");
+    {
+        let mut combined = Vec::new();
+        {
+            let mut enc = zstd::stream::write::Encoder::new(&mut combined, 3).unwrap();
+            enc.write_all(partial_ndjson.as_bytes()).unwrap();
+            enc.finish().unwrap();
+        }
+        // Append a second truncated zstd frame simulating an unflushed/crashed live tail
+        let mut frame2 = Vec::new();
+        {
+            let mut enc = zstd::stream::write::Encoder::new(&mut frame2, 3).unwrap();
+            enc.write_all(b"{\"Event\":\"SparkListenerTaskEnd\",\"Stage ID\":0}\n")
+                .unwrap();
+            enc.finish().unwrap();
+        }
+        frame2.truncate(frame2.len().saturating_sub(6));
+        combined.extend_from_slice(&frame2);
+        std::fs::write(&zst_inprog, &combined).unwrap();
+    }
+    let snap_zst = load_snapshot(&zst_inprog).unwrap();
+    assert_eq!(snap_zst.meta.app_id, "app-oom-1");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]

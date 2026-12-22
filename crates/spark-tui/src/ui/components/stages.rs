@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use spark_core::models::{StageStatus, SparkEventLog};
+use crate::models::{SparkEventLog, StageStatus};
 
 pub struct StagesTab;
 
@@ -26,22 +26,56 @@ impl StagesTab {
         let summary_text = format!(
             "Total Stages: {} | Active: {} | Complete: {} | Failed: {} | Pending: {}",
             event_log.stages.len(),
-            event_log.stages.values().filter(|s| matches!(s.status, StageStatus::Active)).count(),
-            event_log.stages.values().filter(|s| matches!(s.status, StageStatus::Complete)).count(),
-            event_log.stages.values().filter(|s| matches!(s.status, StageStatus::Failed)).count(),
-            event_log.stages.values().filter(|s| matches!(s.status, StageStatus::Pending)).count(),
+            event_log
+                .stages
+                .values()
+                .filter(|s| matches!(s.status, StageStatus::Active))
+                .count(),
+            event_log
+                .stages
+                .values()
+                .filter(|s| matches!(s.status, StageStatus::Complete))
+                .count(),
+            event_log
+                .stages
+                .values()
+                .filter(|s| matches!(s.status, StageStatus::Failed))
+                .count(),
+            event_log
+                .stages
+                .values()
+                .filter(|s| matches!(s.status, StageStatus::Pending))
+                .count(),
         );
 
         let summary = ratatui::widgets::Paragraph::new(summary_text)
-            .block(Block::default().borders(Borders::ALL).title("Stages Summary"))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title("Stages Summary"),
+            )
             .style(Style::default().fg(Color::White));
 
         f.render_widget(summary, chunks[0]);
 
         // Stages table
-        let header_cells = ["Stage ID", "Name", "Status", "Tasks", "Submission Time", "Duration", "RDDs"]
-            .iter()
-            .map(|h| Cell::from(*h).style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
+        let header_cells = [
+            "Stage ID",
+            "Name",
+            "Status",
+            "Tasks",
+            "Submission Time",
+            "Duration",
+            "RDDs",
+        ]
+        .iter()
+        .map(|h| {
+            Cell::from(*h).style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+        });
 
         let header = Row::new(header_cells).height(1).bottom_margin(1);
 
@@ -49,7 +83,9 @@ impl StagesTab {
         stages.sort_by_key(|stage| stage.stage_id);
 
         let rows = stages.iter().map(|stage| {
-            let duration = if let (Some(submission), Some(completion)) = (stage.submission_time, stage.completion_time) {
+            let duration = if let (Some(submission), Some(completion)) =
+                (stage.submission_time, stage.completion_time)
+            {
                 format!("{}ms", (completion - submission).num_milliseconds())
             } else if stage.submission_time.is_some() {
                 "Running".to_string()
@@ -71,7 +107,8 @@ impl StagesTab {
                 StageStatus::Pending => "PENDING",
             };
 
-            let submission_time = stage.submission_time
+            let submission_time = stage
+                .submission_time
                 .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
                 .unwrap_or_else(|| "N/A".to_string());
 
@@ -96,17 +133,17 @@ impl StagesTab {
                 Constraint::Length(19), // Submission Time
                 Constraint::Length(12), // Duration
                 Constraint::Length(6),  // RDDs
-            ]
+            ],
         )
-            .header(header)
-            .block(Block::default().borders(Borders::ALL).title("Stages"))
-            .column_spacing(1)
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol(">> ");
+        .header(header)
+        .block(Block::default().borders(Borders::ALL).title("Stages"))
+        .column_spacing(1)
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol(">> ");
 
         f.render_stateful_widget(table, chunks[1], &mut table_state.clone());
     }

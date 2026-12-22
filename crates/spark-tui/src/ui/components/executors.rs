@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use spark_core::models::SparkEventLog;
+use crate::models::SparkEventLog;
 
 pub struct ExecutorsTab;
 
@@ -39,21 +39,56 @@ impl ExecutorsTab {
 
         let tasks_summary = format!(
             "Total Tasks: {} | Completed: {} | Failed: {}",
-            event_log.executors.values().map(|e| e.total_tasks).sum::<u32>(),
-            event_log.executors.values().map(|e| e.completed_tasks).sum::<u32>(),
-            event_log.executors.values().map(|e| e.failed_tasks).sum::<u32>(),
+            event_log
+                .executors
+                .values()
+                .map(|e| e.total_tasks)
+                .sum::<u32>(),
+            event_log
+                .executors
+                .values()
+                .map(|e| e.completed_tasks)
+                .sum::<u32>(),
+            event_log
+                .executors
+                .values()
+                .map(|e| e.failed_tasks)
+                .sum::<u32>(),
         );
 
-        let summary = ratatui::widgets::Paragraph::new(format!("{}\n{}", summary_text, tasks_summary))
-            .block(Block::default().borders(Borders::ALL).title("Executors Summary"))
-            .style(Style::default().fg(Color::White));
+        let summary =
+            ratatui::widgets::Paragraph::new(format!("{}\n{}", summary_text, tasks_summary))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title("Executors Summary"),
+                )
+                .style(Style::default().fg(Color::White));
 
         f.render_widget(summary, chunks[0]);
 
         // Executors table
-        let header_cells = ["Executor ID", "Host", "Status", "Cores", "Memory", "Tasks", "Failed", "GC Time", "Input", "Shuffle Read", "Shuffle Write"]
-            .iter()
-            .map(|h| Cell::from(*h).style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
+        let header_cells = [
+            "Executor ID",
+            "Host",
+            "Status",
+            "Cores",
+            "Memory",
+            "Tasks",
+            "Failed",
+            "GC Time",
+            "Input",
+            "Shuffle Read",
+            "Shuffle Write",
+        ]
+        .iter()
+        .map(|h| {
+            Cell::from(*h).style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+        });
 
         let header = Row::new(header_cells).height(1).bottom_margin(1);
 
@@ -73,7 +108,11 @@ impl ExecutorsTab {
                 Style::default().fg(Color::Red)
             };
 
-            let status_text = if executor.is_active { "ACTIVE" } else { "REMOVED" };
+            let status_text = if executor.is_active {
+                "ACTIVE"
+            } else {
+                "REMOVED"
+            };
 
             let memory_usage = if executor.max_memory > 0 {
                 format!(
@@ -94,7 +133,10 @@ impl ExecutorsTab {
                 Cell::from(Span::styled(status_text, status_style)),
                 Cell::from(executor.total_cores.to_string()),
                 Cell::from(memory_usage),
-                Cell::from(format!("{}/{}", executor.completed_tasks, executor.total_tasks)),
+                Cell::from(format!(
+                    "{}/{}",
+                    executor.completed_tasks, executor.total_tasks
+                )),
                 Cell::from(executor.failed_tasks.to_string()),
                 Cell::from(format!("{:.1}s", gc_time_sec)),
                 Cell::from(format_bytes(executor.total_input_bytes)),
@@ -117,17 +159,17 @@ impl ExecutorsTab {
                 Constraint::Length(10), // Input
                 Constraint::Length(12), // Shuffle Read
                 Constraint::Length(12), // Shuffle Write
-            ]
+            ],
         )
-            .header(header)
-            .block(Block::default().borders(Borders::ALL).title("Executors"))
-            .column_spacing(1)
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol(">> ");
+        .header(header)
+        .block(Block::default().borders(Borders::ALL).title("Executors"))
+        .column_spacing(1)
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol(">> ");
 
         f.render_stateful_widget(table, chunks[1], &mut table_state.clone());
     }
@@ -135,19 +177,19 @@ impl ExecutorsTab {
 
 fn format_bytes(bytes: u64) -> String {
     const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
-    
+
     if bytes == 0 {
         return "0 B".to_string();
     }
-    
+
     let mut size = bytes as f64;
     let mut unit_index = 0;
-    
+
     while size >= 1024.0 && unit_index < UNITS.len() - 1 {
         size /= 1024.0;
         unit_index += 1;
     }
-    
+
     if unit_index == 0 {
         format!("{} {}", bytes, UNITS[unit_index])
     } else {

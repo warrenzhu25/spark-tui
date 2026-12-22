@@ -47,7 +47,11 @@ fn spark_ver(ver: &str) -> &str {
 fn render_compact_or_md(report: &DiffReport, top: usize, show_all_config: bool) -> String {
     let mut out = String::new();
     let s = &report.summary;
-    let _ = writeln!(out, "# Spark Diff Report (schema v{})", report.schema_version);
+    let _ = writeln!(
+        out,
+        "# Spark Diff Report (schema v{})",
+        report.schema_version
+    );
     let _ = writeln!(
         out,
         "Baseline : {} ({}, Spark {}, {})",
@@ -114,9 +118,16 @@ fn render_compact_or_md(report: &DiffReport, top: usize, show_all_config: bool) 
         format_bytes(s.total_shuffle_write.after),
     );
 
-    let _ = writeln!(out, "\n## Top Findings (showing up to {top} of {})", report.findings.len());
+    let _ = writeln!(
+        out,
+        "\n## Top Findings (showing up to {top} of {})",
+        report.findings.len()
+    );
     if report.findings.is_empty() {
-        let _ = writeln!(out, "No significant regressions or performance findings detected.");
+        let _ = writeln!(
+            out,
+            "No significant regressions or performance findings detected."
+        );
     } else {
         for f in report.findings.iter().take(top) {
             render_finding(&mut out, f);
@@ -131,7 +142,11 @@ fn render_compact_or_md(report: &DiffReport, top: usize, show_all_config: bool) 
             s.noise_config_changes_hidden
         );
         for c in &report.config_diffs {
-            let tag = if c.performance_relevant { "[PERF]" } else { "      " };
+            let tag = if c.performance_relevant {
+                "[PERF]"
+            } else {
+                "      "
+            };
             let _ = writeln!(
                 out,
                 "  {tag} {}: {} -> {}",
@@ -165,7 +180,12 @@ pub fn render_findings_list(findings: &[Finding], format: OutputFormat) -> Resul
 fn render_finding(out: &mut String, f: &Finding) {
     let impact = f
         .impact_ms
-        .map(|ms| format!(" | impact {}", format_signed_delta(Unit::DurationMs, ms as f64)))
+        .map(|ms| {
+            format!(
+                " | impact {}",
+                format_signed_delta(Unit::DurationMs, ms as f64)
+            )
+        })
         .unwrap_or_default();
     let _ = writeln!(
         out,

@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use spark_core::models::{JobStatus, SparkEventLog};
+use crate::models::{JobStatus, SparkEventLog};
 
 pub struct JobsTab;
 
@@ -26,9 +26,21 @@ impl JobsTab {
         let summary_text = format!(
             "Total Jobs: {} | Active: {} | Completed: {} | Failed: {}",
             event_log.jobs.len(),
-            event_log.jobs.values().filter(|j| matches!(j.status, JobStatus::Running)).count(),
-            event_log.jobs.values().filter(|j| matches!(j.status, JobStatus::Succeeded)).count(),
-            event_log.jobs.values().filter(|j| matches!(j.status, JobStatus::Failed)).count(),
+            event_log
+                .jobs
+                .values()
+                .filter(|j| matches!(j.status, JobStatus::Running))
+                .count(),
+            event_log
+                .jobs
+                .values()
+                .filter(|j| matches!(j.status, JobStatus::Succeeded))
+                .count(),
+            event_log
+                .jobs
+                .values()
+                .filter(|j| matches!(j.status, JobStatus::Failed))
+                .count(),
         );
 
         let summary = ratatui::widgets::Paragraph::new(summary_text)
@@ -38,9 +50,23 @@ impl JobsTab {
         f.render_widget(summary, chunks[0]);
 
         // Jobs table
-        let header_cells = ["Job ID", "Description", "Status", "Submission Time", "Duration", "Stages", "Tasks"]
-            .iter()
-            .map(|h| Cell::from(*h).style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
+        let header_cells = [
+            "Job ID",
+            "Description",
+            "Status",
+            "Submission Time",
+            "Duration",
+            "Stages",
+            "Tasks",
+        ]
+        .iter()
+        .map(|h| {
+            Cell::from(*h).style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+        });
 
         let header = Row::new(header_cells).height(1).bottom_margin(1);
 
@@ -49,7 +75,10 @@ impl JobsTab {
 
         let rows = jobs.iter().map(|job| {
             let duration = if let Some(completion_time) = job.completion_time {
-                format!("{}ms", (completion_time - job.submission_time).num_milliseconds())
+                format!(
+                    "{}ms",
+                    (completion_time - job.submission_time).num_milliseconds()
+                )
             } else {
                 "Running".to_string()
             };
@@ -89,17 +118,17 @@ impl JobsTab {
                 Constraint::Length(12), // Duration
                 Constraint::Length(8),  // Stages
                 Constraint::Length(12), // Tasks
-            ]
+            ],
         )
-            .header(header)
-            .block(Block::default().borders(Borders::ALL).title("Jobs"))
-            .column_spacing(1)
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol(">> ");
+        .header(header)
+        .block(Block::default().borders(Borders::ALL).title("Jobs"))
+        .column_spacing(1)
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol(">> ");
 
         f.render_stateful_widget(table, chunks[1], &mut table_state.clone());
     }

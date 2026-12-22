@@ -110,7 +110,11 @@ pub fn stage_fingerprint_with_depth(stage: &StageRecord, depth: u32) -> String {
         .collect();
     rdds.sort();
     rdds.dedup();
-    format!("{norm_name}|{}|d{depth}|p{}", rdds.join(","), stage.parent_ids.len())
+    format!(
+        "{norm_name}|{}|d{depth}|p{}",
+        rdds.join(","),
+        stage.parent_ids.len()
+    )
 }
 
 /// Compute an ID-independent structural fingerprint for a stage.

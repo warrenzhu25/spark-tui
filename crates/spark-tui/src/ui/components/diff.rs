@@ -66,19 +66,24 @@ impl DiffTab {
         );
         let summary = Paragraph::new(summary_text)
             .style(Style::default().fg(verdict_color))
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(format!("Diff Summary ({} vs {})", report.baseline.app_id, report.candidate.app_id)),
-            );
+            .block(Block::default().borders(Borders::ALL).title(format!(
+                "Diff Summary ({} vs {})",
+                report.baseline.app_id, report.candidate.app_id
+            )));
         f.render_widget(summary, chunks[0]);
 
-        let header = Row::new(vec!["ID", "Severity", "Dimension", "Impact", "Summary / Links"])
-            .style(
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            );
+        let header = Row::new(vec![
+            "ID",
+            "Severity",
+            "Dimension",
+            "Impact",
+            "Summary / Links",
+        ])
+        .style(
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        );
 
         let rows: Vec<Row> = report
             .findings
@@ -101,7 +106,8 @@ impl DiffTab {
                 };
                 Row::new(vec![
                     Cell::from(finding.id.clone()),
-                    Cell::from(format!("{:?}", finding.severity)).style(Style::default().fg(sev_color)),
+                    Cell::from(format!("{:?}", finding.severity))
+                        .style(Style::default().fg(sev_color)),
                     Cell::from(format!("{:?}/{:?}", finding.dimension, finding.category)),
                     Cell::from(impact),
                     Cell::from(format!("{}{}", finding.summary, links)),

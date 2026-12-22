@@ -118,8 +118,7 @@ impl GatePolicy {
         {
             violations.push(format!(
                 "Candidate introduced new task failures ({} -> {})",
-                report.summary.total_task_failures_before,
-                report.summary.total_task_failures_after
+                report.summary.total_task_failures_before, report.summary.total_task_failures_after
             ));
         }
 

@@ -11,8 +11,8 @@ use ratatui::{
     Frame,
 };
 
+use crate::models::SparkEventLog;
 use spark_core::diff::DiffReport;
-use spark_core::models::SparkEventLog;
 
 pub struct UI;
 
@@ -82,23 +82,26 @@ impl UI {
     fn draw_header(&self, f: &mut Frame, area: ratatui::layout::Rect, event_log: &SparkEventLog) {
         let app_info = &event_log.application_info;
         let duration = if let Some(end_time) = app_info.end_time {
-            format!(" ({}ms)", (end_time - app_info.start_time).num_milliseconds())
+            format!(
+                " ({}ms)",
+                (end_time - app_info.start_time).num_milliseconds()
+            )
         } else {
             " (Running)".to_string()
         };
 
         let header_text = format!(
             "Application: {} | ID: {} | User: {} | Spark Version: {}{}",
-            app_info.app_name,
-            app_info.app_id,
-            app_info.user,
-            app_info.spark_version,
-            duration
+            app_info.app_name, app_info.app_id, app_info.user, app_info.spark_version, duration
         );
 
         let paragraph = Paragraph::new(header_text)
             .style(Style::default().fg(Color::Cyan))
-            .block(Block::default().borders(Borders::ALL).title("Spark Application"));
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title("Spark Application"),
+            );
 
         f.render_widget(paragraph, area);
     }

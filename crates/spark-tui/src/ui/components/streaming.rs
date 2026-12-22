@@ -2,11 +2,11 @@ use ratatui::{
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
     text::Span,
-    widgets::{Block, Borders, Cell, Row, Table, TableState, Paragraph, Wrap},
+    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap},
     Frame,
 };
 
-use spark_core::models::{StreamingQueryStatus, SparkEventLog};
+use crate::models::{SparkEventLog, StreamingQueryStatus};
 
 pub struct StreamingTab;
 
@@ -24,27 +24,38 @@ impl StreamingTab {
 
         // Summary section
         let total_queries = event_log.streaming_queries.len();
-        let active_queries = event_log.streaming_queries.values()
+        let active_queries = event_log
+            .streaming_queries
+            .values()
             .filter(|q| matches!(q.status, StreamingQueryStatus::Active))
             .count();
-        let terminated_queries = event_log.streaming_queries.values()
+        let terminated_queries = event_log
+            .streaming_queries
+            .values()
             .filter(|q| matches!(q.status, StreamingQueryStatus::Terminated))
             .count();
 
         // Calculate aggregate metrics
-        let total_input_rows: u64 = event_log.streaming_queries.values()
+        let total_input_rows: u64 = event_log
+            .streaming_queries
+            .values()
             .flat_map(|q| &q.sources)
             .map(|s| s.numInputRows)
             .sum();
 
-        let total_output_rows: u64 = event_log.streaming_queries.values()
+        let total_output_rows: u64 = event_log
+            .streaming_queries
+            .values()
             .map(|q| q.sink.numOutputRows)
             .sum();
 
         let avg_batch_duration: f64 = if total_queries > 0 {
-            event_log.streaming_queries.values()
+            event_log
+                .streaming_queries
+                .values()
                 .map(|q| q.batch_duration as f64)
-                .sum::<f64>() / total_queries as f64
+                .sum::<f64>()
+                / total_queries as f64
         } else {
             0.0
         };
@@ -64,7 +75,11 @@ impl StreamingTab {
         };
 
         let summary = Paragraph::new(summary_text)
-            .block(Block::default().borders(Borders::ALL).title("Streaming Summary"))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title("Streaming Summary"),
+            )
             .style(Style::default().fg(Color::White));
 
         f.render_widget(summary, chunks[0]);
@@ -78,11 +93,15 @@ impl StreamingTab {
                 • Input/output rates and row counts\n\
                 • Event time progress and watermarks\n\
                 • State operator statistics\n\
-                • Source and sink progress information"
+                • Source and sink progress information",
             )
-                .block(Block::default().borders(Borders::ALL).title("Structured Streaming"))
-                .style(Style::default().fg(Color::Gray))
-                .wrap(Wrap { trim: true });
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title("Structured Streaming"),
+            )
+            .style(Style::default().fg(Color::Gray))
+            .wrap(Wrap { trim: true });
 
             f.render_widget(no_streaming_message, chunks[1]);
             return;
@@ -90,11 +109,26 @@ impl StreamingTab {
 
         // Streaming queries table
         let header_cells = [
-            "Query ID", "Name", "Status", "Batch ID", "Batch Duration", 
-            "Input Rows", "Output Rows", "Input Rate", "Process Rate", "Sources", "Watermark"
+            "Query ID",
+            "Name",
+            "Status",
+            "Batch ID",
+            "Batch Duration",
+            "Input Rows",
+            "Output Rows",
+            "Input Rate",
+            "Process Rate",
+            "Sources",
+            "Watermark",
         ]
-            .iter()
-            .map(|h| Cell::from(*h).style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
+        .iter()
+        .map(|h| {
+            Cell::from(*h).style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+        });
 
         let header = Row::new(header_cells).height(1).bottom_margin(1);
 
@@ -115,12 +149,22 @@ impl StreamingTab {
             // Calculate aggregated metrics from sources
             let total_input_rows: u64 = query.sources.iter().map(|s| s.numInputRows).sum();
             let avg_input_rate: f64 = if !query.sources.is_empty() {
-                query.sources.iter().map(|s| s.inputRowsPerSecond).sum::<f64>() / query.sources.len() as f64
+                query
+                    .sources
+                    .iter()
+                    .map(|s| s.inputRowsPerSecond)
+                    .sum::<f64>()
+                    / query.sources.len() as f64
             } else {
                 0.0
             };
             let avg_process_rate: f64 = if !query.sources.is_empty() {
-                query.sources.iter().map(|s| s.processedRowsPerSecond).sum::<f64>() / query.sources.len() as f64
+                query
+                    .sources
+                    .iter()
+                    .map(|s| s.processedRowsPerSecond)
+                    .sum::<f64>()
+                    / query.sources.len() as f64
             } else {
                 0.0
             };
@@ -133,9 +177,17 @@ impl StreamingTab {
             };
 
             // Get watermark from event time
-            let watermark = query.eventTime.watermark
+            let watermark = query
+                .eventTime
+                .watermark
                 .as_ref()
-                .map(|w| if w.len() > 10 { format!("{}...", &w[..7]) } else { w.clone() })
+                .map(|w| {
+                    if w.len() > 10 {
+                        format!("{}...", &w[..7])
+                    } else {
+                        w.clone()
+                    }
+                })
                 .unwrap_or_else(|| "N/A".to_string());
 
             Row::new(vec![
@@ -167,17 +219,21 @@ impl StreamingTab {
                 Constraint::Length(12), // Process Rate
                 Constraint::Length(8),  // Sources
                 Constraint::Length(12), // Watermark
-            ]
+            ],
         )
-            .header(header)
-            .block(Block::default().borders(Borders::ALL).title("Streaming Queries"))
-            .column_spacing(1)
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol(">> ");
+        .header(header)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("Streaming Queries"),
+        )
+        .column_spacing(1)
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol(">> ");
 
         f.render_stateful_widget(table, chunks[1], &mut table_state.clone());
     }

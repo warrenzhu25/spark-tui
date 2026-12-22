@@ -67,8 +67,8 @@ pub fn save_snapshot(snapshot: &AppSnapshot, path: &Path) -> Result<()> {
 }
 
 fn load_saved_snapshot(path: &Path) -> Result<AppSnapshot> {
-    let file = File::open(path)
-        .with_context(|| format!("Failed to open snapshot {}", path.display()))?;
+    let file =
+        File::open(path).with_context(|| format!("Failed to open snapshot {}", path.display()))?;
     let decoder = zstd::stream::read::Decoder::new(file)?;
     let snapshot: AppSnapshot = serde_json::from_reader(BufReader::new(decoder))
         .with_context(|| format!("Failed to deserialize snapshot {}", path.display()))?;
@@ -125,27 +125,38 @@ fn parse_rolling_event_log_dir(dir: &Path) -> Result<AppSnapshot> {
 
     let mut acc = EventLogAccumulator::new(dir.display().to_string());
     for file_path in files {
+        let tolerate_truncation = is_inprogress_path(&file_path);
         let reader = open_maybe_compressed(&file_path)?;
-        acc.consume_reader(reader)?;
+        acc.consume_reader(reader, tolerate_truncation)?;
     }
     Ok(acc.finish())
 }
 
 pub fn parse_event_log_file(path: &Path) -> Result<AppSnapshot> {
+    let tolerate_truncation = is_inprogress_path(path);
     let reader = open_maybe_compressed(path)?;
     let mut acc = EventLogAccumulator::new(path.display().to_string());
-    acc.consume_reader(reader)?;
+    acc.consume_reader(reader, tolerate_truncation)?;
     Ok(acc.finish())
 }
 
 /// Parse an event log directly from any `BufRead` (useful for tests and streaming sources).
-pub fn parse_event_log_reader<R: BufRead>(reader: R, source_uri: impl Into<String>) -> Result<AppSnapshot> {
+pub fn parse_event_log_reader<R: BufRead>(
+    reader: R,
+    source_uri: impl Into<String>,
+) -> Result<AppSnapshot> {
     let mut acc = EventLogAccumulator::new(source_uri.into());
-    acc.consume_reader(reader)?;
+    acc.consume_reader(reader, false)?;
     Ok(acc.finish())
 }
 
-fn open_maybe_compressed(path: &Path) -> Result<Box<dyn BufRead>> {
+fn is_inprogress_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".inprogress"))
+}
+
+pub fn open_maybe_compressed(path: &Path) -> Result<Box<dyn BufRead>> {
     let file =
         File::open(path).with_context(|| format!("Failed to open event log {}", path.display()))?;
     let name = path
@@ -221,11 +232,25 @@ impl EventLogAccumulator {
         self.max_ts_ms = Some(self.max_ts_ms.map_or(ts, |m| m.max(ts)));
     }
 
-    fn consume_reader<R: BufRead>(&mut self, mut reader: R) -> Result<()> {
+    fn consume_reader<R: BufRead>(
+        &mut self,
+        mut reader: R,
+        tolerate_truncation: bool,
+    ) -> Result<()> {
         let mut line = String::new();
         loop {
             line.clear();
-            let n = reader.read_line(&mut line)?;
+            let n = match reader.read_line(&mut line) {
+                Ok(n) => n,
+                Err(e) if tolerate_truncation => {
+                    // Live `.inprogress` compressed streams (e.g. zstd/lz4/gzip) frequently end
+                    // mid-frame before Spark flushes EOF; retain all complete events parsed so far.
+                    self.meta.skipped_lines += 1;
+                    let _ = e;
+                    break;
+                }
+                Err(e) => return Err(e.into()),
+            };
             if n == 0 {
                 break;
             }
@@ -341,7 +366,8 @@ impl EventLogAccumulator {
                     if let Some(job) = self.jobs.get_mut(&job_id) {
                         job.completion_time_ms = completion_time_ms;
                         if let Some(end) = completion_time_ms {
-                            job.duration_ms = end.saturating_sub(job.submission_time_ms).max(0) as u64;
+                            job.duration_ms =
+                                end.saturating_sub(job.submission_time_ms).max(0) as u64;
                         }
                         job.succeeded = succeeded;
                     }
@@ -370,7 +396,9 @@ impl EventLogAccumulator {
                     .and_then(|v| v.as_array())
                     .map(|a| {
                         a.iter()
-                            .filter_map(|r| r.get("Name").and_then(|n| n.as_str()).map(String::from))
+                            .filter_map(|r| {
+                                r.get("Name").and_then(|n| n.as_str()).map(String::from)
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
@@ -429,7 +457,8 @@ impl EventLogAccumulator {
                     entry.submission_time_ms = get_i64(info, "Submission Time");
                 }
                 entry.completion_time_ms = completion_time_ms;
-                if let (Some(start), Some(end)) = (entry.submission_time_ms, entry.completion_time_ms)
+                if let (Some(start), Some(end)) =
+                    (entry.submission_time_ms, entry.completion_time_ms)
                 {
                     entry.wall_time_ms = end.saturating_sub(start).max(0) as u64;
                 }
@@ -513,7 +542,11 @@ impl EventLogAccumulator {
                     }
                     if let Some(v) = get_f64(tm, "Executor CPU Time") {
                         // Spark logs Executor CPU Time in nanoseconds; normalize to milliseconds.
-                        add_metric(&mut entry.metrics, MetricId::ExecutorCpuTimeMs, v / 1_000_000.0);
+                        add_metric(
+                            &mut entry.metrics,
+                            MetricId::ExecutorCpuTimeMs,
+                            v / 1_000_000.0,
+                        );
                     }
                     if let Some(v) = get_f64(tm, "JVM GC Time") {
                         add_metric(&mut entry.metrics, MetricId::JvmGcTimeMs, v);
@@ -544,7 +577,11 @@ impl EventLogAccumulator {
                     if let Some(sr) = tm.get("Shuffle Read Metrics") {
                         let remote = get_f64(sr, "Remote Bytes Read").unwrap_or(0.0);
                         let local = get_f64(sr, "Local Bytes Read").unwrap_or(0.0);
-                        add_metric(&mut entry.metrics, MetricId::ShuffleReadBytes, remote + local);
+                        add_metric(
+                            &mut entry.metrics,
+                            MetricId::ShuffleReadBytes,
+                            remote + local,
+                        );
                         if let Some(v) = get_f64(sr, "Fetch Wait Time") {
                             add_metric(&mut entry.metrics, MetricId::ShuffleFetchWaitMs, v);
                             task_fetch_wait = v;
@@ -560,11 +597,14 @@ impl EventLogAccumulator {
                     let exec_id = task_exec_id.unwrap_or_else(|| "unknown".to_string());
                     let host = task_host.unwrap_or_else(|| "unknown".to_string());
                     let key = format!("{exec_id}@{host}");
-                    let hs = entry.host_stats.entry(key).or_insert_with(|| HostStageStats {
-                        executor_id: exec_id,
-                        host,
-                        ..HostStageStats::default()
-                    });
+                    let hs = entry
+                        .host_stats
+                        .entry(key)
+                        .or_insert_with(|| HostStageStats {
+                            executor_id: exec_id,
+                            host,
+                            ..HostStageStats::default()
+                        });
                     hs.tasks += 1;
                     if failed {
                         hs.failed_tasks += 1;
@@ -760,7 +800,9 @@ pub fn parse_physical_plan_summary(plan: &str) -> (Vec<String>, Vec<String>, usi
         // Strip Spark tree-drawing prefixes: `+- `, `:- `, `:  `, `* `, `*(2) `
         let cleaned = trimmed.trim_start_matches(['+', '-', ':', '|', ' ', '*']);
         let cleaned = if let Some(rest) = cleaned.strip_prefix('(') {
-            rest.split_once(')').map(|(_, r)| r.trim_start()).unwrap_or(cleaned)
+            rest.split_once(')')
+                .map(|(_, r)| r.trim_start())
+                .unwrap_or(cleaned)
         } else {
             cleaned
         };

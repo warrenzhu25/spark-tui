@@ -6,7 +6,8 @@ mod app;
 mod events;
 use spark_core::diff::diff_snapshots;
 use spark_core::ingest::{load_snapshot, load_source};
-use spark_core::parser;
+mod models;
+mod parser;
 mod ui;
 
 use app::App;

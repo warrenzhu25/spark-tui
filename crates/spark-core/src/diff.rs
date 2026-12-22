@@ -139,7 +139,8 @@ impl DistDelta {
         let sum = ScalarDelta::compute(metric, a.sum, b.sum);
         let skew_before = a.skew_ratio();
         let skew_after = b.skew_ratio();
-        let skew_jump = (skew_after - skew_before).abs() >= 1.5 && skew_after.max(skew_before) >= 2.5;
+        let skew_jump =
+            (skew_after - skew_before).abs() >= 1.5 && skew_after.max(skew_before) >= 2.5;
         let significant = sum.significant || p99.significant || max.significant || skew_jump;
         Self {
             metric,
@@ -303,11 +304,8 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
     );
     let exec_run_before = baseline.total_metric_sum(MetricId::ExecutorRunTimeMs);
     let exec_run_after = candidate.total_metric_sum(MetricId::ExecutorRunTimeMs);
-    let exec_run_delta = ScalarDelta::compute(
-        MetricId::ExecutorRunTimeMs,
-        exec_run_before,
-        exec_run_after,
-    );
+    let exec_run_delta =
+        ScalarDelta::compute(MetricId::ExecutorRunTimeMs, exec_run_before, exec_run_after);
 
     // Volume-normalized wall-clock & cost (core-time) ratios
     let volume_normalized_wall_rel = if baseline.meta.wall_time_ms > 0
@@ -333,7 +331,10 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
 
     // 1. Config diff
     let (config_diffs, noise_hidden) = diff_configs(baseline, candidate);
-    let perf_config_changes = config_diffs.iter().filter(|c| c.performance_relevant).count();
+    let perf_config_changes = config_diffs
+        .iter()
+        .filter(|c| c.performance_relevant)
+        .count();
 
     // 2. SQL Plan diff
     let sql_plan_diffs = diff_sql_plans(baseline, candidate);
@@ -346,8 +347,8 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
     } else {
         None
     };
-    let compare_quantiles =
-        baseline.capabilities.has_task_distributions && candidate.capabilities.has_task_distributions;
+    let compare_quantiles = baseline.capabilities.has_task_distributions
+        && candidate.capabilities.has_task_distributions;
     let stage_align = align_stages(&baseline.stages, &candidate.stages);
     let mut stage_diffs = Vec::with_capacity(stage_align.matched.len());
     for m in &stage_align.matched {
@@ -446,7 +447,12 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
         stage_align
             .matched
             .iter()
-            .map(|m| (&baseline.stages[m.baseline_idx], &candidate.stages[m.candidate_idx]))
+            .map(|m| {
+                (
+                    &baseline.stages[m.baseline_idx],
+                    &candidate.stages[m.candidate_idx],
+                )
+            })
             .collect();
     let findings = build_findings(
         &config_diffs,
@@ -462,7 +468,12 @@ pub fn diff_snapshots(baseline: &AppSnapshot, candidate: &AppSnapshot) -> DiffRe
     );
 
     // 6. Verdict
-    let verdict = determine_verdict(&wall_delta, &input_delta, volume_normalized_wall_rel, &findings);
+    let verdict = determine_verdict(
+        &wall_delta,
+        &input_delta,
+        volume_normalized_wall_rel,
+        &findings,
+    );
 
     let summary = ExecutiveSummary {
         verdict,
@@ -572,7 +583,10 @@ pub fn analyze_snapshot(snapshot: &AppSnapshot) -> Vec<Finding> {
                 dimension: Dimension::Stage,
                 category: FindingCategory::TaskFailures,
                 impact_ms: None,
-                summary: format!("Stage {} ({}) had {} failed tasks", s.stage_id, s.name, s.failed_tasks),
+                summary: format!(
+                    "Stage {} ({}) had {} failed tasks",
+                    s.stage_id, s.name, s.failed_tasks
+                ),
                 details: s.failure_reason.iter().cloned().collect(),
                 linked_to: Vec::new(),
             });
@@ -588,7 +602,10 @@ pub fn analyze_snapshot(snapshot: &AppSnapshot) -> Vec<Finding> {
             dimension: Dimension::Executor,
             category: FindingCategory::ExecutorLoss,
             impact_ms: None,
-            summary: format!("{} executor(s) removed during run", snapshot.executors.total_removed),
+            summary: format!(
+                "{} executor(s) removed during run",
+                snapshot.executors.total_removed
+            ),
             details: snapshot.executors.removed_reasons.clone(),
             linked_to: Vec::new(),
         });
@@ -638,8 +655,11 @@ fn diff_sql_plans(baseline: &AppSnapshot, candidate: &AppSnapshot) -> Vec<SqlPla
     for m in align.matched {
         let a = &baseline.sql_executions[m.baseline_idx];
         let b = &candidate.sql_executions[m.candidate_idx];
-        let duration_delta =
-            ScalarDelta::compute(MetricId::WallTimeMs, a.duration_ms as f64, b.duration_ms as f64);
+        let duration_delta = ScalarDelta::compute(
+            MetricId::WallTimeMs,
+            a.duration_ms as f64,
+            b.duration_ms as f64,
+        );
         let bhj_before = a
             .join_strategies
             .iter()
@@ -673,7 +693,10 @@ fn diff_sql_plans(baseline: &AppSnapshot, candidate: &AppSnapshot) -> Vec<SqlPla
         let downgraded = (bhj_after < bhj_before && shuffle_join_after > shuffle_join_before)
             || bnlj_after > bnlj_before;
         let exchange_delta = b.exchange_count as i64 - a.exchange_count as i64;
-        if downgraded || exchange_delta != 0 || a.aqe_enabled != b.aqe_enabled || duration_delta.significant
+        if downgraded
+            || exchange_delta != 0
+            || a.aqe_enabled != b.aqe_enabled
+            || duration_delta.significant
         {
             out.push(SqlPlanDelta {
                 baseline_exec_id: a.execution_id,
@@ -747,8 +770,9 @@ fn detect_straggler_hosts(stage: &crate::model::StageRecord) -> Vec<Finding> {
                 task_share * 100.0
             ));
         }
-        let fail_concentrated =
-            h.failed_tasks >= 2 && total_failed > 0 && (h.failed_tasks as f64 / total_failed as f64) >= 0.5;
+        let fail_concentrated = h.failed_tasks >= 2
+            && total_failed > 0
+            && (h.failed_tasks as f64 / total_failed as f64) >= 0.5;
         if fail_concentrated {
             reasons.push(format!(
                 "concentrated {}/{} failed tasks",
@@ -818,7 +842,10 @@ fn build_findings(
                 dimension: Dimension::Config,
                 category: FindingCategory::ConfigChange,
                 impact_ms: None,
-                summary: format!("{} performance-relevant Spark config change(s)", perf_configs.len()),
+                summary: format!(
+                    "{} performance-relevant Spark config change(s)",
+                    perf_configs.len()
+                ),
                 details,
                 linked_to: Vec::new(),
             },
@@ -871,12 +898,16 @@ fn build_findings(
             .metrics
             .iter()
             .find(|m| m.metric == MetricId::DiskSpillBytes && m.sum.abs_delta > 0.0);
-        let dur = st.metrics.iter().find(|m| m.metric == MetricId::TaskDurationMs);
+        let dur = st
+            .metrics
+            .iter()
+            .find(|m| m.metric == MetricId::TaskDurationMs);
         let gc = st
             .metrics
             .iter()
             .find(|m| m.metric == MetricId::JvmGcTimeMs && m.sum.abs_delta > 0.0);
-        let skew_reg = dur.is_some_and(|d| d.skew_after >= 3.0 && d.skew_after > d.skew_before * 1.5);
+        let skew_reg =
+            dur.is_some_and(|d| d.skew_after >= 3.0 && d.skew_after > d.skew_before * 1.5);
         let new_failures = st.failed_tasks_after > st.failed_tasks_before;
 
         if !(wall_reg || spill.is_some() || skew_reg || gc.is_some() || new_failures) {
@@ -910,7 +941,9 @@ fn build_findings(
         let mut details = Vec::new();
         if st.on_critical_path {
             if let Some(share) = st.critical_path_share_pct {
-                details.push(format!("critical_path: yes ({share:.1}% of critical-path delta)"));
+                details.push(format!(
+                    "critical_path: yes ({share:.1}% of critical-path delta)"
+                ));
             } else {
                 details.push("critical_path: yes".to_string());
             }
@@ -1017,7 +1050,13 @@ fn build_findings(
     for &(sa, sb) in matched_stage_pairs {
         let base_stragglers: BTreeSet<String> = detect_straggler_hosts(sa)
             .into_iter()
-            .map(|f| f.summary.split(" in Stage ").next().unwrap_or("").to_string())
+            .map(|f| {
+                f.summary
+                    .split(" in Stage ")
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            })
             .collect();
         for f in detect_straggler_hosts(sb) {
             let node_prefix = f.summary.split(" in Stage ").next().unwrap_or("");
@@ -1072,7 +1111,10 @@ fn build_findings(
     if executor_diff.removed_delta > 0 || cores_regressed {
         let mut details = Vec::new();
         if executor_diff.removed_delta > 0 {
-            details.push(format!("removed_executors delta: +{}", executor_diff.removed_delta));
+            details.push(format!(
+                "removed_executors delta: +{}",
+                executor_diff.removed_delta
+            ));
         }
         if cores_regressed {
             details.push(format!("total_cores delta: {}", executor_diff.cores_delta));

@@ -276,9 +276,7 @@ impl AppSnapshot {
     pub fn total_metric_sum(&self, id: MetricId) -> f64 {
         match id {
             MetricId::WallTimeMs => self.meta.wall_time_ms as f64,
-            MetricId::TaskFailureCount => {
-                self.stages.iter().map(|s| s.failed_tasks as f64).sum()
-            }
+            MetricId::TaskFailureCount => self.stages.iter().map(|s| s.failed_tasks as f64).sum(),
             _ => self.stages.iter().map(|s| s.metric_sum(id)).sum(),
         }
     }

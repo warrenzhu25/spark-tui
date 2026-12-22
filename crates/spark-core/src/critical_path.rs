@@ -74,7 +74,10 @@ pub fn compute_critical_path(stages: &[StageRecord]) -> CriticalPath {
                 }
                 memo.insert(
                     id,
-                    (stage.wall_time_ms.saturating_add(best_parent_cost), best_parent),
+                    (
+                        stage.wall_time_ms.saturating_add(best_parent_cost),
+                        best_parent,
+                    ),
                 );
             } else if active.insert(id) {
                 stack.push((id, true));

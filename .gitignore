@@ -1,21 +1,18 @@
-# Rust
 /target/
 **/*.rs.bk
-Cargo.lock
+*.pdb
 
-# IDE
+# IDE files
 .vscode/
 .idea/
 *.swp
 *.swo
+*~
 
-# OS
+# OS files
 .DS_Store
 Thumbs.db
 
-# Logs
-*.log
-
-# Local configuration
+# Environment / local logs
 .env
 .env.local

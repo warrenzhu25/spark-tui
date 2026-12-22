@@ -2,11 +2,11 @@ use ratatui::{
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
     text::Span,
-    widgets::{Block, Borders, Cell, Row, Table, TableState, Paragraph, Wrap},
+    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap},
     Frame,
 };
 
-use spark_core::models::{SqlExecutionStatus, SparkEventLog};
+use crate::models::{SparkEventLog, SqlExecutionStatus};
 
 pub struct SqlTab;
 
@@ -24,23 +24,26 @@ impl SqlTab {
 
         // Summary section
         let total_executions = event_log.sql_executions.len();
-        let completed_executions = event_log.sql_executions.values()
+        let completed_executions = event_log
+            .sql_executions
+            .values()
             .filter(|e| matches!(e.status, SqlExecutionStatus::Completed))
             .count();
-        let failed_executions = event_log.sql_executions.values()
+        let failed_executions = event_log
+            .sql_executions
+            .values()
             .filter(|e| matches!(e.status, SqlExecutionStatus::Failed))
             .count();
-        let running_executions = event_log.sql_executions.values()
+        let running_executions = event_log
+            .sql_executions
+            .values()
             .filter(|e| matches!(e.status, SqlExecutionStatus::Running))
             .count();
 
         let summary_text = if total_executions > 0 {
             format!(
                 "SQL Executions: {} | Completed: {} | Failed: {} | Running: {}",
-                total_executions,
-                completed_executions,
-                failed_executions,
-                running_executions
+                total_executions, completed_executions, failed_executions, running_executions
             )
         } else {
             "No SQL executions found in this application".to_string()
@@ -60,11 +63,15 @@ impl SqlTab {
                 • Query descriptions and execution plans\n\
                 • Execution timing and status\n\
                 • Associated jobs and stages\n\
-                • SQL metrics and performance data"
+                • SQL metrics and performance data",
             )
-                .block(Block::default().borders(Borders::ALL).title("SQL Executions"))
-                .style(Style::default().fg(Color::Gray))
-                .wrap(Wrap { trim: true });
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title("SQL Executions"),
+            )
+            .style(Style::default().fg(Color::Gray))
+            .wrap(Wrap { trim: true });
 
             f.render_widget(no_sql_message, chunks[1]);
             return;
@@ -72,11 +79,23 @@ impl SqlTab {
 
         // SQL executions table
         let header_cells = [
-            "Execution ID", "Description", "Status", "Submission Time", 
-            "Duration", "Jobs", "Stages", "Details"
+            "Execution ID",
+            "Description",
+            "Status",
+            "Submission Time",
+            "Duration",
+            "Jobs",
+            "Stages",
+            "Details",
         ]
-            .iter()
-            .map(|h| Cell::from(*h).style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
+        .iter()
+        .map(|h| {
+            Cell::from(*h).style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+        });
 
         let header = Row::new(header_cells).height(1).bottom_margin(1);
 
@@ -85,7 +104,10 @@ impl SqlTab {
 
         let rows = executions.iter().map(|execution| {
             let duration = if let Some(completion_time) = execution.completion_time {
-                format!("{}ms", (completion_time - execution.submission_time).num_milliseconds())
+                format!(
+                    "{}ms",
+                    (completion_time - execution.submission_time).num_milliseconds()
+                )
             } else {
                 "Running".to_string()
             };
@@ -140,17 +162,21 @@ impl SqlTab {
                 Constraint::Length(6),  // Jobs
                 Constraint::Length(7),  // Stages
                 Constraint::Min(20),    // Details
-            ]
+            ],
         )
-            .header(header)
-            .block(Block::default().borders(Borders::ALL).title("SQL Executions"))
-            .column_spacing(1)
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol(">> ");
+        .header(header)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("SQL Executions"),
+        )
+        .column_spacing(1)
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol(">> ");
 
         f.render_stateful_widget(table, chunks[1], &mut table_state.clone());
     }

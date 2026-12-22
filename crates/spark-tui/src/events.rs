@@ -22,14 +22,17 @@ impl EventHandler {
     }
 
     pub fn next(&mut self) -> anyhow::Result<AppEvent> {
-        let timeout = self.tick_rate
+        let timeout = self
+            .tick_rate
             .checked_sub(self.last_tick.elapsed())
             .unwrap_or_else(|| Duration::from_secs(0));
 
         if event::poll(timeout)? {
             match event::read()? {
                 Event::Key(key) => {
-                    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+                    if key.modifiers.contains(KeyModifiers::CONTROL)
+                        && key.code == KeyCode::Char('c')
+                    {
                         return Ok(AppEvent::Quit);
                     }
                     Ok(AppEvent::Key(key))
